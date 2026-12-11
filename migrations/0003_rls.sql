@@ -9,9 +9,8 @@
 -- anon/authenticated exist on Supabase but not on plain Postgres; only the
 -- roles that exist are touched, so this file also runs on a local cluster.
 
-alter table users          enable row level security;
-alter table gmail_accounts enable row level security;
-alter table messages       enable row level security;
+alter table users    enable row level security;
+alter table messages enable row level security;
 
 do $$
 declare
@@ -23,7 +22,7 @@ begin
     from pg_roles
    where rolname in ('anon', 'authenticated');
 
-  foreach t in array array['users', 'gmail_accounts', 'messages'] loop
+  foreach t in array array['users', 'messages'] loop
     execute format('drop policy if exists deny_all on %I', t);
     if roles is not null then
       execute format(

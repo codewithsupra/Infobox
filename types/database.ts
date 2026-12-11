@@ -1,22 +1,20 @@
-// Row types matching migrations/ (CONTRACT.md §5). Owned by the schema session.
-// Session A defines its own types in src/types/ and must not import from here
-// until the schema branch has merged.
+// Row types matching migrations/ (CONTRACT.md v1.5 §5) and Session A's
+// src/db layer. Owned by the schema session. Session A defines its own types in
+// src/types/ and src/db/ and does not import from here.
 
 export type AddressJson = { name: string | null; email: string };
 
 export type UserRow = {
   id: string; // uuid
-  google_sub: string;
-  email: string;
-  created_at: string; // timestamptz, ISO 8601
-};
-
-export type GmailAccountRow = {
-  user_id: string; // uuid, PK and FK -> users.id
-  refresh_token_encrypted: string; // bytea; PostgREST returns it as a "\\x…" hex string
+  google_id: string; // Google `sub`
+  email: string | null;
+  access_token_encrypted: string | null; // "v1:..." ciphertext, never plaintext
+  refresh_token_encrypted: string | null;
+  token_expiry: string | null; // timestamptz, ISO 8601
   history_id: string | null; // uint64 as text
+  watch_expiry: string | null;
+  reauth_required: boolean;
   last_synced_at: string | null;
-  watch_expiration: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -28,51 +26,51 @@ export type MessageRow = {
   thread_id: string;
   history_id: string;
   from_name: string | null;
-  from_email: string | null;
-  to: AddressJson[];
+  from_address: string | null;
+  to_address: AddressJson[];
   cc: AddressJson[];
   bcc: AddressJson[];
   subject: string | null;
   date_header: string | null;
   message_id_header: string | null;
   in_reply_to: string | null;
-  body_text: string | null;
+  body_plain: string | null;
   body_html: string | null;
   snippet: string;
   label_ids: string[];
   is_read: boolean;
+  is_starred: boolean;
   internal_date: string;
   size_estimate: number;
   synced_at: string;
 };
 
-type WithoutServerFields<T, K extends keyof T> = Omit<T, K>;
+type Optional<T, K extends keyof T> = Omit<T, K> & Partial<Pick<T, K>>;
 
-export type UserInsert = WithoutServerFields<UserRow, 'id' | 'created_at'> &
-  Partial<Pick<UserRow, 'id' | 'created_at'>>;
+export type UserInsert = Optional<
+  UserRow,
+  | 'id'
+  | 'email'
+  | 'access_token_encrypted'
+  | 'refresh_token_encrypted'
+  | 'token_expiry'
+  | 'history_id'
+  | 'watch_expiry'
+  | 'reauth_required'
+  | 'last_synced_at'
+  | 'created_at'
+  | 'updated_at'
+>;
 
-export type GmailAccountInsert = WithoutServerFields<
-  GmailAccountRow,
-  'history_id' | 'last_synced_at' | 'watch_expiration' | 'created_at' | 'updated_at'
-> &
-  Partial<
-    Pick<
-      GmailAccountRow,
-      'history_id' | 'last_synced_at' | 'watch_expiration' | 'created_at' | 'updated_at'
-    >
-  >;
-
-export type MessageInsert = WithoutServerFields<
+export type MessageInsert = Optional<
   MessageRow,
-  'id' | 'to' | 'cc' | 'bcc' | 'snippet' | 'label_ids' | 'synced_at'
-> &
-  Partial<Pick<MessageRow, 'to' | 'cc' | 'bcc' | 'snippet' | 'label_ids' | 'synced_at'>>;
+  'id' | 'to_address' | 'cc' | 'bcc' | 'snippet' | 'label_ids' | 'is_starred' | 'synced_at'
+>;
 
 export type Database = {
   public: {
     Tables: {
       users: { Row: UserRow; Insert: UserInsert };
-      gmail_accounts: { Row: GmailAccountRow; Insert: GmailAccountInsert };
       messages: { Row: MessageRow; Insert: MessageInsert };
     };
   };
