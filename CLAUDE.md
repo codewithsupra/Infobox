@@ -19,16 +19,18 @@ TypeScript is pinned to 6.x: TypeScript 7 breaks `ts-jest` and `ts-node` (peer-d
 
 ## State of the repo
 
-Only the skeleton exists: empty `src/`, `api/`, `tests/` folders, `package.json`, `tsconfig.json`, and two spec files. No source code and no Jest config yet, and `npm test` is still the default placeholder that exits 1. The spec files are the source of truth, so read them before writing code:
+Units 1 (provider interface, `src/types/provider.ts`) and 2 (Gmail OAuth layer, `src/providers/gmail/`, `src/db/`) are built; later units are not. The spec files are the source of truth, so read them before writing code:
 
 - `CONTRACT.md`: acceptance criteria, the route contracts (request, response, typed errors), the stored-message data model with each field's Gmail source, env vars, and the two-session sequencing rule. Any change to its sections 3–6 must amend the file in the same PR.
 - `BUILD_SEQUENCE.md`: seven units built strictly in order, each with a "Verified when" condition that must hold before starting the next.
 
 ## Commands
 
-- Typecheck (the CI gate): `npx tsc --noEmit -p .`. It reports `TS18003: No inputs were found` until the first `.ts` file exists.
-- Lint and build scripts are not set up yet. Jest, ts-jest and supertest are installed but unconfigured.
+- `npm test`: Jest (ts-jest, `--runInBand`); tests live in `tests/**/*.test.ts`. Single file: `npx jest tests/unit/gmail-auth.test.ts`; single test: `npx jest -t "<name>"`.
+- `npm run lint`: ESLint (typescript-eslint; `no-explicit-any` is an error).
+- `npm run typecheck`: `tsc --noEmit`. `npm run build`: `tsc` (emits to the gitignored `dist/`).
 - `.env` is local and git-ignored. `.env.example` is the committed template, and CONTRACT.md §7 documents each variable.
+- After each build unit run `/verify-unit`, then commit and push.
 
 ## The two-session architecture
 
