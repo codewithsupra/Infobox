@@ -889,6 +889,40 @@ describe('4.5.2 POST /api/v1/messages/read', () => {
     expectError('4.5.2', await request(server).post(BATCH).set('Authorization', bearerFor(user.id)).send({ ids: 'a-1' }), 400, 'VALIDATION_FAILED');
   });
 
+  it('an id stored here but gone from Gmail is reported NOT_FOUND per id; the others are still marked read (200)', async () => {
+    const { user, h } = await setup();
+    const stub = makeGmailStub();
+    useGmail(h, stub);
+    await seedWithStub(h, stub, user.id, 'bg-1');
+    await seedWithStub(h, stub, user.id, 'bg-2');
+    await seedWithStub(h, stub, user.id, 'bg-3');
+    stub.labels.delete('bg-2'); // deleted in Gmail, still stored here
+    const res = await request(server).post(BATCH).set('Authorization', bearerFor(user.id)).send({ ids: ['bg-1', 'bg-2', 'bg-3'] });
+    expectOk(res, 200);
+    const results = (res.body as { results: Array<{ id: string; ok: boolean; error?: { code: string } }> }).results;
+    expect(results.map((r) => [r.id, r.ok, r.error?.code])).toEqual([
+      ['bg-1', true, undefined],
+      ['bg-2', false, 'NOT_FOUND'],
+      ['bg-3', true, undefined],
+    ]);
+    expect((await storedRow(user.id, 'bg-1'))?.is_read).toBe(true);
+    expect((await storedRow(user.id, 'bg-3'))?.is_read).toBe(true);
+    expect((await storedRow(user.id, 'bg-2'))?.is_read).toBe(false); // left as it was
+  });
+
+  it('a single stored id that Gmail no longer has is also a per-id NOT_FOUND inside a 200', async () => {
+    const { user, h } = await setup();
+    const stub = makeGmailStub();
+    useGmail(h, stub);
+    await seedWithStub(h, stub, user.id, 'bg-only');
+    stub.labels.delete('bg-only');
+    const res = await request(server).post(BATCH).set('Authorization', bearerFor(user.id)).send({ ids: ['bg-only'] });
+    expectOk(res, 200);
+    expect((res.body as { results: unknown[] }).results).toEqual([
+      { id: 'bg-only', ok: false, error: { code: 'NOT_FOUND', message: expect.any(String) } },
+    ]);
+  });
+
   it('a revoked token is GMAIL_TOKEN_REVOKED (401)', async () => {
     const { user, h } = await setup();
     const stub = makeGmailStub();

@@ -210,7 +210,24 @@ export function batchReadHandler(getApp: () => App): Handler {
 
       const updated = new Set<string>();
       if (known.length > 0) {
-        const states = await withMailbox(app, user, (mailbox) => mailbox.setReadState(known, true));
+        const states = await withMailbox(app, user, async (mailbox) => {
+          try {
+            return await mailbox.setReadState(known, true);
+          } catch (err) {
+            // Gmail 404s the whole call when a stored message has since been deleted there. Retry one id at a time
+            // (the change is idempotent) so only the missing ids are reported not found.
+            if (!(err instanceof ProviderError && err.kind === 'not_found')) throw err;
+            const each = [];
+            for (const id of known) {
+              try {
+                each.push(...(await mailbox.setReadState([id], true)));
+              } catch (one) {
+                if (!(one instanceof ProviderError && one.kind === 'not_found')) throw one;
+              }
+            }
+            return each;
+          }
+        });
         for (const state of states) {
           if (await app.messages.updateLabels(user.id, state.id, state.labels)) updated.add(state.id);
         }

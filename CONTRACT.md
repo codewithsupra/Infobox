@@ -242,7 +242,7 @@ Send is **not** idempotent; clients must not blindly retry after `GMAIL_UPSTREAM
 type BatchReadRequest = { ids: string[] };   // 1..100 unique ids
 ```
 
-**Behavior:** `users.messages.batchModify` with `removeLabelIds: ["UNREAD"]`; update stored rows for ids that exist. Ids not stored for this user are reported per-id, not failed globally.
+**Behavior:** `users.messages.batchModify` with `removeLabelIds: ["UNREAD"]`; update stored rows for ids that exist. Ids not stored for this user are reported per-id, not failed globally. So is an id that is stored but no longer exists in Gmail (Gmail answers 404 for it): the Engine retries the remaining ids one at a time, marks the missing id `ok: false` with `NOT_FOUND`, and still returns `200`. (A single-id batch whose one message is gone in Gmail is also reported per-id, not as a request error.)
 
 **Response `200`:**
 
@@ -266,7 +266,7 @@ type BatchReadResponse = {
 | `GMAIL_UPSTREAM_ERROR` | 502 | Gmail 5xx or unexpected (no stored rows are changed) |
 | `INTERNAL_ERROR` | 500 | Unhandled |
 
-If every id is unknown, the response is still `200` with all results `ok: false`.
+If every id is unknown, or gone from Gmail, the response is still `200` with all results `ok: false`. The stored row of an id that Gmail no longer has is left untouched (the Engine does not delete on a read-state request).
 
 ### 4.6 Pub/Sub webhook receiver
 `POST /webhook/gmail` (outside `/api/v1`; implemented in `api/webhook/gmail.ts` with a `vercel.json` rewrite from `/webhook/gmail`)
