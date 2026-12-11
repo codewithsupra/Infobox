@@ -13,6 +13,7 @@ import { decryptToken, encryptToken, tokenAad } from './crypto';
 import { isInvalidGrant, mapGoogleError } from './map-error';
 import type { GmailHistoryApi } from './history';
 import type { GmailMessagesApi } from './reader';
+import type { GmailSendApi } from './send';
 import { registerWatch, type GmailWatchApi } from './watch';
 
 export const GMAIL_MODIFY_SCOPE = 'https://www.googleapis.com/auth/gmail.modify';
@@ -51,7 +52,7 @@ export const defaultOAuthClientFactory: OAuthClientFactory = (config) =>
 
 /** Builds the Gmail API for an authorized client. The real client is what the factory returns in production. */
 /** Every Gmail API call the engine makes. */
-export type GmailApi = GmailWatchApi & GmailMessagesApi & GmailHistoryApi;
+export type GmailApi = GmailWatchApi & GmailMessagesApi & GmailHistoryApi & GmailSendApi;
 
 export function createGmailApi(client: OAuth2ClientLike): GmailApi {
   const auth = client as unknown as Parameters<typeof google.gmail>[0]['auth'];

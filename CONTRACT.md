@@ -210,7 +210,7 @@ type SendRequest = {
 | `GMAIL_UPSTREAM_ERROR` | 502 | Gmail 5xx or unexpected |
 | `INTERNAL_ERROR` | 500 | Unhandled |
 
-Send is **not** idempotent; clients must not blindly retry after `GMAIL_UPSTREAM_ERROR`.
+Send is **not** idempotent; clients must not blindly retry after `GMAIL_UPSTREAM_ERROR`. If Gmail accepts the message but reading it back fails, the response is `GMAIL_UPSTREAM_ERROR` with a message saying the message was already sent; nothing is stored then, and the next Pub/Sub delta (§4.6) stores it. Gmail answers 404, or 400 for a malformed id, when `threadId` is not in the mailbox; both are reported as `NOT_FOUND`.
 
 ### 4.5 Mark as read
 
