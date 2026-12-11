@@ -25,5 +25,6 @@ npm-debug.log*
 .idea/
 .vscode/
 
-# Claude Code local settings
+# Claude Code local state (worktrees hold their own copy of .env)
 .claude/settings.local.json
+.claude/worktrees/
