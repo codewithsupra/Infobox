@@ -1,20 +1,20 @@
 # VibeMail Engine — CONTRACT
 
-Status: draft v1.1 (amended to align with BUILD_SEQUENCE.md: Pub/Sub webhook in scope, 50-message initial sync, Supabase as the database). Any change to sections 3–6 requires an amendment to this file in the same PR.
+Status: draft v1.2 (amended to align with BUILD_SEQUENCE.md and .env.example: Pub/Sub webhook in scope, 50-message initial sync, Supabase as the database, `/api/v1` route prefix, Vercel functions, env var names, webhook verification token). Any change to sections 3–6 requires an amendment to this file in the same PR.
 
 ## 1. Purpose, scope, assumptions
 
 The VibeMail Engine is a Next.js (TypeScript) backend, deployed on Vercel, with Postgres on Supabase. It connects a user's Gmail account via Google OAuth, keeps a stored copy of their messages, and lets a client list messages, send messages, and mark messages read.
 
-**Stack:** Next.js route handlers (`app/api/**/route.ts`), Postgres with raw SQL migrations, Gmail API v1.
+**Stack:** TypeScript Vercel API functions (`api/**`), with logic in `src/`; Supabase Postgres (accessed through `@supabase/supabase-js` with the service-role key) with raw SQL migrations; Gmail API v1.
 
 **Assumptions (not confirmed by the owner; change here first if wrong):**
 
-- A1. After the OAuth callback the client authenticates with an httpOnly, signed, `SameSite=Lax` session cookie (`vm_session`). Gmail tokens never leave the server.
+- A1. After the OAuth callback the client authenticates with an httpOnly, signed, `SameSite=Lax` session cookie (`vm_session`) whose value is a JWT signed with `JWT_SECRET`. Gmail tokens never leave the server.
 - A2. The stored copy is synced from Gmail on OAuth callback (initial sync of the most recent 50 messages), on Pub/Sub push notification (§4.6), and on demand via the list endpoint when `synced_at` for the account is older than 60 seconds. All incremental syncs use `historyId`.
 - A3. The "four core endpoints" are OAuth callback, message list, message send, and mark-as-read. Mark-as-read is specified as both single and batch, and a Pub/Sub webhook receiver and OAuth start route support them, so this contract defines **seven routes** in total (§4.1–§4.6). BUILD_SEQUENCE unit 6 ("all four endpoints") means the four core endpoints, with mark-as-read counted once.
 - A4. OAuth scope is `https://www.googleapis.com/auth/gmail.modify` (covers read, send, label changes) plus `openid email`.
-- A5. Refresh tokens are encrypted at rest (AES-256-GCM, key from `TOKEN_ENCRYPTION_KEY`).
+- A5. Refresh tokens are encrypted at rest (AES-256-GCM, key from `ENCRYPTION_KEY`).
 - A6. Default page size is 25, max 100.
 
 **Out of scope for v1:** attachments, drafts, non-Gmail providers (the provider abstraction in BUILD_SEQUENCE unit 1 exists, but only Gmail is implemented), message deletion, search beyond `label` and `unread`.
@@ -61,7 +61,7 @@ type ErrorResponse = {
 | `OAUTH_CODE_INVALID` | 400 | Google rejected the authorization `code` |
 | `OAUTH_SCOPE_DENIED` | 403 | User did not grant `gmail.modify` |
 | `OAUTH_NO_REFRESH_TOKEN` | 400 | Google returned no refresh token (user must re-consent) |
-| `WEBHOOK_UNAUTHENTICATED` | 401 | Pub/Sub push request lacks a valid Google-signed OIDC token for the configured audience |
+| `WEBHOOK_UNAUTHENTICATED` | 401 | Pub/Sub push request lacks the correct verification token |
 | `WEBHOOK_PAYLOAD_INVALID` | 400 | Pub/Sub envelope or its decoded `data` is malformed |
 | `GMAIL_TOKEN_REVOKED` | 401 | Refresh token invalid or revoked; client must restart OAuth |
 | `GMAIL_RATE_LIMITED` | 429 | Gmail returned 429/403 rate-limit; `details.retryAfterSeconds` set when known |
@@ -101,10 +101,10 @@ type Message = {
 ## 4. Endpoint contracts
 
 ### 4.1 OAuth start (supporting route)
-`GET /api/auth/google/start` — sets a signed `oauth_state` cookie and 302-redirects to Google's consent URL with `access_type=offline`, `prompt=consent`, scope per A4. No typed errors beyond `INTERNAL_ERROR`. (Included because the callback's `state` check depends on it.)
+`GET /api/v1/auth/google/start` — sets a signed `oauth_state` cookie and 302-redirects to Google's consent URL with `access_type=offline`, `prompt=consent`, scope per A4. No typed errors beyond `INTERNAL_ERROR`. (Included because the callback's `state` check depends on it.)
 
 ### 4.2 OAuth callback
-`GET /api/auth/google/callback`
+`GET /api/v1/auth/google/callback`
 
 **Auth:** none (establishes the session).
 
@@ -120,7 +120,7 @@ type CallbackQuery = {
 
 **Behavior:** verify `state` against the `oauth_state` cookie; exchange `code`; confirm granted scopes include `gmail.modify`; upsert user by Google `sub`; store encrypted refresh token; run initial sync (A2); set `vm_session`; clear `oauth_state`.
 
-**Success:** `302` redirect to `APP_POST_LOGIN_URL`, with `Set-Cookie: vm_session=…`. No JSON body.
+**Success:** `302` redirect to `FRONTEND_URL`, with `Set-Cookie: vm_session=…`. No JSON body.
 
 **Errors** (JSON `ErrorResponse`, no redirect):
 
@@ -134,7 +134,7 @@ type CallbackQuery = {
 | `INTERNAL_ERROR` | 500 | Unhandled |
 
 ### 4.3 Message list
-`GET /api/messages`
+`GET /api/v1/messages`
 
 **Auth:** session cookie.
 
@@ -175,7 +175,7 @@ The cursor encodes `(internalDate, id)` of the last item plus a hash of the acti
 If on-demand sync fails but a stored copy exists, the Engine serves the stored copy with `200` (stale reads are allowed); the error codes above apply only when no stored copy can satisfy the request.
 
 ### 4.4 Message send
-`POST /api/messages/send` — `Content-Type: application/json`
+`POST /api/v1/messages/send` — `Content-Type: application/json`
 
 **Auth:** session cookie.
 
@@ -215,7 +215,7 @@ Send is **not** idempotent; clients must not blindly retry after `GMAIL_UPSTREAM
 ### 4.5 Mark as read
 
 #### 4.5.1 Single
-`POST /api/messages/:id/read` — no body.
+`POST /api/v1/messages/:id/read` — no body.
 
 **Behavior:** `users.messages.modify` with `removeLabelIds: ["UNREAD"]`; update stored `label_ids` and `is_read`. Idempotent: marking an already-read message succeeds.
 
@@ -233,7 +233,7 @@ Send is **not** idempotent; clients must not blindly retry after `GMAIL_UPSTREAM
 | `INTERNAL_ERROR` | 500 | Unhandled |
 
 #### 4.5.2 Batch
-`POST /api/messages/read`
+`POST /api/v1/messages/read`
 
 **Request:**
 
@@ -268,11 +268,11 @@ type BatchReadResponse = {
 If every id is unknown, the response is still `200` with all results `ok: false`.
 
 ### 4.6 Pub/Sub webhook receiver
-`POST /api/webhooks/gmail`
+`POST /api/webhook/gmail`
 
-**Auth:** not the session cookie. Google Pub/Sub attaches an OIDC bearer token; the Engine verifies its signature, `aud` (= `PUBSUB_AUDIENCE`), and `email` (= `PUBSUB_PUSH_SERVICE_ACCOUNT`).
+**Auth:** not the session cookie. The Pub/Sub push subscription's endpoint URL carries `?token=<GOOGLE_PUBSUB_VERIFICATION_TOKEN>`; the Engine compares it to `GOOGLE_PUBSUB_VERIFICATION_TOKEN` in constant time and rejects any mismatch or missing token.
 
-**Setup:** on OAuth callback (§4.2) the Engine calls `users.watch` for the account with topic `PUBSUB_TOPIC`, and stores the returned `historyId` and `expiration`. A watch expiring within 24 hours is renewed on the next sync for that account.
+**Setup:** on OAuth callback (§4.2) the Engine calls `users.watch` for the account with topic `GOOGLE_PUBSUB_TOPIC`, and stores the returned `historyId` and `expiration`. A watch expiring within 24 hours is renewed on the next sync for that account.
 
 **Request (Pub/Sub push envelope):**
 
@@ -295,7 +295,7 @@ type PubSubPush = {
 
 | Code | HTTP | Trigger |
 |---|---|---|
-| `WEBHOOK_UNAUTHENTICATED` | 401 | Missing or invalid OIDC token |
+| `WEBHOOK_UNAUTHENTICATED` | 401 | Missing or incorrect verification token |
 | `WEBHOOK_PAYLOAD_INVALID` | 400 | Envelope or decoded `data` malformed |
 | `GMAIL_TOKEN_REVOKED` | 401 | Token revoked while fetching the delta |
 | `GMAIL_RATE_LIMITED` | 429 | Gmail rate limit (Pub/Sub will retry) |
@@ -356,4 +356,15 @@ Merge order: **A → B → migrate and deploy → live E2E.**
 
 ## 7. Environment variables (required by the Engine)
 
-`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`, `DATABASE_URL`, `SESSION_SECRET`, `TOKEN_ENCRYPTION_KEY`, `APP_POST_LOGIN_URL`, `PUBSUB_TOPIC`, `PUBSUB_AUDIENCE`, `PUBSUB_PUSH_SERVICE_ACCOUNT`.
+These match `.env.example`; `.env` is local and git-ignored.
+
+| Variable | Purpose |
+|---|---|
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google OAuth client |
+| `GOOGLE_REDIRECT_URI` | OAuth callback URL (local: `http://localhost:3000/api/v1/auth/google/callback`) |
+| `GOOGLE_PUBSUB_TOPIC` | Topic for `users.watch` (`projects/<id>/topics/<name>`) |
+| `GOOGLE_PUBSUB_VERIFICATION_TOKEN` | Shared secret checked on webhook pushes (§4.6) |
+| `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | Database access; the service-role key bypasses row-level security, so every query must filter by `user_id` |
+| `JWT_SECRET` | Signs the `vm_session` JWT (A1) |
+| `ENCRYPTION_KEY` | Encrypts refresh tokens at rest (A5) |
+| `FRONTEND_URL` | Post-login redirect target (local: `http://localhost:3001`) |
