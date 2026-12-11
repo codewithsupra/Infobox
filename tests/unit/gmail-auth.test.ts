@@ -126,6 +126,11 @@ class MemoryUsersStore implements UsersStore {
     assert.ok(row, 'saveWatch on a missing user');
     this.rows.set(googleId, { ...row, watchExpiry: watch.watchExpiry, historyId: watch.historyId });
   }
+  async saveSyncState(googleId: string, state: { historyId: string; syncedAt: string }): Promise<void> {
+    const row = this.rows.get(googleId);
+    assert.ok(row, 'saveSyncState on a missing user');
+    this.rows.set(googleId, { ...row, historyId: state.historyId });
+  }
   async setReauthRequired(googleId: string, required: boolean): Promise<void> {
     const row = this.rows.get(googleId);
     assert.ok(row, 'setReauthRequired on a missing user');

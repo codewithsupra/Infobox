@@ -19,7 +19,7 @@ TypeScript is pinned to 6.x: TypeScript 7 breaks `ts-jest` and `ts-node` (peer-d
 
 ## State of the repo
 
-Units 1 (provider interface, `src/types/provider.ts`) and 2 (Gmail OAuth layer, `src/providers/gmail/`, `src/db/`) are built; later units are not. The spec files are the source of truth, so read them before writing code:
+Units 1 (provider interface, `src/types/provider.ts`), 2 (Gmail OAuth layer, `src/providers/gmail/`, `src/db/`) and 3 (initial sync, `src/sync/`, Gmail reader and normaliser) are built; later units are not. The spec files are the source of truth, so read them before writing code:
 
 - `CONTRACT.md`: acceptance criteria, the route contracts (request, response, typed errors), the stored-message data model with each field's Gmail source, env vars, and the two-session sequencing rule. Any change to its sections 3–6 must amend the file in the same PR.
 - `BUILD_SEQUENCE.md`: seven units built strictly in order, each with a "Verified when" condition that must hold before starting the next.

@@ -36,6 +36,8 @@ export interface ProviderMessage {
   /** The provider's label or folder identifiers, passed through uninterpreted. */
   labels: string[];
   isRead: boolean;
+  /** Starred / flagged by the user. */
+  isStarred: boolean;
   /** When the mailbox received the message; the sort key for listings. */
   receivedAt: string;
   sizeBytes: number;
@@ -152,6 +154,11 @@ export interface AccountSession {
   /** Returns complete messages, newest first. */
   listMessages(query: ListMessagesQuery): Promise<Page<ProviderMessage>>;
   getMessage(id: string): Promise<ProviderMessage>;
+  /**
+   * The mailbox's current change cursor. Read it BEFORE listing messages for a full sync and resume
+   * listChanges from it afterwards: nothing that changes during the sync is missed.
+   */
+  getSyncCursor(): Promise<string>;
   /** Sends, then returns the sent message in stored form. */
   sendMessage(input: SendInput): Promise<ProviderMessage>;
   /** Marks every id read or unread; idempotent. */

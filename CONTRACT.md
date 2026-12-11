@@ -341,28 +341,31 @@ Table `messages`. One row per Gmail message per user. Source paths refer to the 
 | `thread_id` | `text` | no | `threadId` | |
 | `history_id` | `text` | no | `historyId` | Stored as text (uint64) |
 | `from_name` | `text` | yes | `payload.headers[name="From"]` | Parsed display name |
-| `from_email` | `text` | yes | `payload.headers[name="From"]` | Parsed address |
-| `to` | `jsonb` | no | `payload.headers[name="To"]` | `Address[]`, default `[]` |
+| `from_address` | `text` | yes | `payload.headers[name="From"]` | Parsed address |
+| `to_address` | `jsonb` | no | `payload.headers[name="To"]` | `Address[]`, default `[]` (JSON array, so multiple recipients keep their display names) |
 | `cc` | `jsonb` | no | `payload.headers[name="Cc"]` | `Address[]`, default `[]` |
 | `bcc` | `jsonb` | no | `payload.headers[name="Bcc"]` | `Address[]`; usually present only on sent mail |
 | `subject` | `text` | yes | `payload.headers[name="Subject"]` | RFC 2047 decoded |
 | `date_header` | `timestamptz` | yes | `payload.headers[name="Date"]` | Null if unparseable |
 | `message_id_header` | `text` | yes | `payload.headers[name="Message-ID"]` (case-insensitive) | Includes angle brackets |
 | `in_reply_to` | `text` | yes | `payload.headers[name="In-Reply-To"]` | |
-| `body_text` | `text` | yes | First `text/plain` part under `payload` (recursive through `parts[]`), `body.data` base64url-decoded as UTF-8 | |
+| `body_plain` | `text` | yes | First `text/plain` part under `payload` (recursive through `parts[]`), `body.data` base64url-decoded as UTF-8 | |
 | `body_html` | `text` | yes | First `text/html` part, decoded the same way | Stored raw; never rendered unsanitized by the Engine |
 | `snippet` | `text` | no | `snippet` | Default `''` |
 | `label_ids` | `text[]` | no | `labelIds` | Default `{}` |
 | `is_read` | `boolean` | no | Derived: `NOT ('UNREAD' = ANY(labelIds))` | Must stay consistent with `label_ids` |
+| `is_starred` | `boolean` | no | Derived: `'STARRED' = ANY(labelIds)` | Must stay consistent with `label_ids`; default `false` |
 | `internal_date` | `timestamptz` | no | `internalDate` (ms since epoch string → `to_timestamp(ms/1000)`) | Sort key |
 | `size_estimate` | `integer` | no | `sizeEstimate` | |
 | `synced_at` | `timestamptz` | no | — (set to `now()` on upsert) | |
+
+The initial sync upserts with conflict target `(user_id, gmail_id)` (Gmail ids are unique only within one mailbox, so `gmail_id` alone would let two users overwrite each other's rows). Header lookups are case-insensitive, and when a message has no `parts[]` the body comes from `payload.body.data` according to the payload's `mimeType`.
 
 Required indexes: `UNIQUE (user_id, gmail_id)`; `(user_id, internal_date DESC, gmail_id DESC)` for list paging; partial `(user_id, internal_date DESC) WHERE NOT is_read` for the unread filter; GIN on `label_ids`.
 
 Account state lives on the `users` table (columns defined by the schema session, constrained by this contract): `id uuid` PK, `google_id text` UNIQUE NOT NULL (Google's `sub`; the upsert conflict target), `email text`, `access_token_encrypted text`, `refresh_token_encrypted text` (both `v1:...` ciphertext, never plaintext, and `text` rather than `bytea` to avoid bytea transport quirks through supabase-js), `token_expiry timestamptz`, `history_id text`, `watch_expiry timestamptz`, `reauth_required boolean` NOT NULL default false (set when Gmail reports the refresh token revoked; cleared when the user completes OAuth again), `last_synced_at timestamptz`, `created_at`, `updated_at`. There is no separate accounts table. `watch_expiry` comes from the `watch` response's `expiration` (epoch milliseconds) and `history_id` from its `historyId`; Gmail returns no watch resource id, so none is stored.
 
-API ↔ column mapping: `Message.id` = `gmail_id`; `from` = (`from_name`, `from_email`); `date` = `date_header`; `messageIdHeader` = `message_id_header`; `text`/`html` = `body_text`/`body_html`; `isRead` = `is_read`; timestamps serialized as ISO 8601 UTC.
+API ↔ column mapping: `Message.id` = `gmail_id`; `from` = (`from_name`, `from_address`); `to` = `to_address`; `date` = `date_header`; `messageIdHeader` = `message_id_header`; `text`/`html` = `body_plain`/`body_html`; `isRead` = `is_read`; `isStarred` = `is_starred`; timestamps serialized as ISO 8601 UTC.
 
 ## 6. Two-session build and sequencing rule
 

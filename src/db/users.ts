@@ -30,6 +30,12 @@ export interface TokenUpdate {
   tokenExpiry?: string | null;
 }
 
+export interface SyncState {
+  historyId: string;
+  /** ISO 8601 time the sync completed. */
+  syncedAt: string;
+}
+
 export interface WatchState {
   watchExpiry: string;
   historyId: string;
@@ -42,6 +48,8 @@ export interface UsersStore {
   getUserTokens(googleId: string): Promise<UserRecord | null>;
   updateUserTokens(googleId: string, update: TokenUpdate): Promise<void>;
   saveWatch(googleId: string, watch: WatchState): Promise<void>;
+  /** Records the change cursor (history_id) and last_synced_at after a sync. */
+  saveSyncState(googleId: string, state: SyncState): Promise<void>;
   setReauthRequired(googleId: string, required: boolean): Promise<void>;
 }
 
@@ -122,6 +130,14 @@ export function createSupabaseUsersStore(client: SupabaseClient = getSupabase())
         .update({ watch_expiry: watch.watchExpiry, history_id: watch.historyId })
         .eq('google_id', googleId);
       if (error) fail('saveWatch', error);
+    },
+
+    async saveSyncState(googleId, state) {
+      const { error } = await client
+        .from('users')
+        .update({ history_id: state.historyId, last_synced_at: state.syncedAt })
+        .eq('google_id', googleId);
+      if (error) fail('saveSyncState', error);
     },
 
     async setReauthRequired(googleId, required) {

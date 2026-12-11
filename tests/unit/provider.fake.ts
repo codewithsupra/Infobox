@@ -28,6 +28,9 @@ export class FakeSession implements AccountSession {
   getMessage(_id: string): Promise<ProviderMessage> {
     return Promise.reject(new ProviderError('not_found', 'no such message'));
   }
+  getSyncCursor(): Promise<string> {
+    return Promise.resolve('0');
+  }
   sendMessage(_input: SendInput): Promise<ProviderMessage> {
     return Promise.resolve(notImplemented());
   }
