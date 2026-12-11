@@ -1,21 +1,22 @@
 # VibeMail Engine — CONTRACT
 
-Status: draft v1.3 (amended to align with BUILD_SEQUENCE.md, .env.example and CLAUDE.md: Bearer JWT auth, webhook at `/webhook/gmail`, session branch ownership, Pub/Sub webhook in scope, 50-message initial sync, Supabase as the database, `/api/v1` route prefix, Vercel functions, env var names, webhook verification token). Any change to sections 3–6 requires an amendment to this file in the same PR.
+Status: draft v1.5 (amended to align with BUILD_SEQUENCE.md, .env.example and CLAUDE.md, and checked against the Gmail API reference: Bearer JWT auth, webhook at `/webhook/gmail`, session branch ownership, Pub/Sub webhook in scope, 50-message initial sync, Supabase as the database, `/api/v1` route prefix, Vercel functions, env var names, webhook verification token). Any change to sections 3–6 requires an amendment to this file in the same PR.
 
 ## 1. Purpose, scope, assumptions
 
-The VibeMail Engine is a Next.js (TypeScript) backend, deployed on Vercel, with Postgres on Supabase. It connects a user's Gmail account via Google OAuth, keeps a stored copy of their messages, and lets a client list messages, send messages, and mark messages read.
+The VibeMail Engine is a TypeScript backend deployed as Vercel serverless functions, with Postgres on Supabase. It connects a user's Gmail account via Google OAuth, keeps a stored copy of their messages, and lets a client list messages, send messages, and mark messages read.
 
 **Stack:** TypeScript Vercel API functions (`api/**`), with logic in `src/`; Supabase Postgres (accessed through `@supabase/supabase-js` with the service-role key) with raw SQL migrations; Gmail API v1.
 
 **Assumptions (not confirmed by the owner; change here first if wrong):**
 
 - A1. After the OAuth callback the client authenticates with a JWT Bearer token (`Authorization: Bearer <jwt>`): HS256, signed with `JWT_SECRET`, claims `sub` (user id), `iat`, `exp` (7 days). Gmail tokens never leave the server. The callback hands the JWT to the frontend in the URL fragment of the redirect (`FRONTEND_URL/#token=<jwt>`), never in the query string. (Supersedes the earlier cookie-session assumption.)
-- A2. The stored copy is synced from Gmail on OAuth callback (initial sync of the most recent 50 messages), on Pub/Sub push notification (§4.6), and on demand via the list endpoint when `synced_at` for the account is older than 60 seconds. All incremental syncs use `historyId`. **No polling:** the Engine never runs a timer, cron or loop that asks Gmail for new messages. Only the three request-triggered paths above may fetch from Gmail (the on-demand path fires only when a client calls list, and the webhook falls back to a fresh 50-message sync only when Gmail reports the history ID expired).
-- A3. The "four core endpoints" are OAuth callback, message list, message send, and mark-as-read. Mark-as-read is specified as both single and batch, and a Pub/Sub webhook receiver and OAuth start route support them, so this contract defines **seven routes** in total (§4.1–§4.6). BUILD_SEQUENCE unit 6 ("all four endpoints") means the four core endpoints, with mark-as-read counted once.
+- A2. The stored copy is synced from Gmail on OAuth callback (initial sync of the most recent 50 messages), on Pub/Sub push notification (§4.6), and on demand via the list endpoint when `synced_at` for the account is older than 60 seconds. All incremental syncs use `historyId`. **No polling:** the Engine never runs a loop or timer that repeatedly asks Gmail for new messages. Gmail is read only on these bounded, event-driven or safety-net paths: OAuth callback, Pub/Sub push, a client's list call (on demand), the webhook's expired-history fallback, and the once-daily maintenance job in §4.7 (watch renewal plus a fallback sync for accounts with no recent sync). Push notifications can be delayed or dropped, which is why the daily fallback exists.
+- A3. The "four core endpoints" are OAuth callback, message list, message send, and mark-as-read. Mark-as-read is specified as both single and batch, and a Pub/Sub webhook receiver, an OAuth start route, and a scheduled maintenance route (§4.7) support them, so this contract defines **eight routes** in total (§4.1–§4.7). BUILD_SEQUENCE unit 6 ("all four endpoints") means the four core endpoints, with mark-as-read counted once.
 - A4. OAuth scope is `https://www.googleapis.com/auth/gmail.modify` (covers read, send, label changes) plus `openid email`.
 - A5. Refresh tokens are encrypted at rest (AES-256-GCM, key from `ENCRYPTION_KEY`).
 - A6. Default page size is 25, max 100.
+- A7. A once-daily maintenance job renews every account's Gmail watch and, for any account whose `last_synced_at` is older than 24 hours, runs one incremental `history.list` sync (§4.7). Accounts flagged `reauth_required` are skipped.
 
 **Out of scope for v1:** attachments, drafts, non-Gmail providers (the provider abstraction in BUILD_SEQUENCE unit 1 exists, but only Gmail is implemented), message deletion, search beyond `label` and `unread`.
 
@@ -23,7 +24,7 @@ The VibeMail Engine is a Next.js (TypeScript) backend, deployed on Vercel, with 
 
 The project is complete when **all** of the following are true.
 
-- [ ] **AC1 — Tests.** Unit and integration tests pass in CI. The Gmail API is mocked. All seven routes are covered, and **every typed error code in §4 has at least one test that triggers it and asserts the HTTP status and `error.code`**.
+- [ ] **AC1 — Tests.** Unit and integration tests pass in CI. The Gmail API is mocked. All eight routes are covered, and **every typed error code in §4 has at least one test that triggers it and asserts the HTTP status and `error.code`**.
 - [ ] **AC2 — Live end-to-end.** Against a real Gmail test account, a recorded run shows: OAuth consent → callback → initial sync; list returns synced messages; send delivers a message (including one reply that lands in the existing Gmail thread); single and batch mark-read remove `UNREAD` in Gmail and update the stored row.
 - [ ] **AC3 — Deployed.** The Engine is reachable on a Vercel deployment URL, with all migrations from the schema session applied to the Supabase database, and the live run in AC2 was performed against that deployment.
 - [ ] **AC4 — Static checks.** `tsc --noEmit` and `eslint` exit 0 in CI with zero errors.
@@ -62,7 +63,6 @@ type ErrorResponse = {
 | `OAUTH_SCOPE_DENIED` | 403 | User did not grant `gmail.modify` |
 | `OAUTH_NO_REFRESH_TOKEN` | 400 | Google returned no refresh token (user must re-consent) |
 | `WEBHOOK_UNAUTHENTICATED` | 401 | Pub/Sub push request lacks the correct verification token |
-| `WEBHOOK_PAYLOAD_INVALID` | 400 | Pub/Sub envelope or its decoded `data` is malformed |
 | `GMAIL_TOKEN_REVOKED` | 401 | Refresh token invalid or revoked; client must restart OAuth |
 | `GMAIL_RATE_LIMITED` | 429 | Gmail returned 429/403 rate-limit; `details.retryAfterSeconds` set when known |
 | `GMAIL_UPSTREAM_ERROR` | 502 | Gmail returned 5xx or an unexpected error |
@@ -272,14 +272,16 @@ If every id is unknown, the response is still `200` with all results `ok: false`
 
 **Auth:** not the Bearer JWT. The Pub/Sub push subscription's endpoint URL carries `?token=<GOOGLE_PUBSUB_VERIFICATION_TOKEN>`; the Engine compares it to `GOOGLE_PUBSUB_VERIFICATION_TOKEN` in constant time and rejects any mismatch or missing token.
 
-**Setup:** on OAuth callback (§4.2) the Engine calls `users.watch` for the account with topic `GOOGLE_PUBSUB_TOPIC`, and stores the returned `historyId` and `expiration`. A watch expiring within 24 hours is renewed on the next sync for that account.
+**Prerequisites (one-time, outside the code):** the Pub/Sub topic named by `GOOGLE_PUBSUB_TOPIC` must already exist in the same Google Cloud project as the OAuth client, and `gmail-api-push@system.gserviceaccount.com` must be granted `publish` on it, otherwise `users.watch` fails. The push subscription's endpoint is `/webhook/gmail?token=<GOOGLE_PUBSUB_VERIFICATION_TOKEN>`.
+
+**Setup:** on OAuth callback (§4.2) the Engine calls `users.watch` for the account with topic `GOOGLE_PUBSUB_TOPIC`, and stores the returned `historyId` and `expiration`. `expiration` is a string of epoch milliseconds, converted to `timestamptz` for `watch_expiration`. A watch expiring within 24 hours is also renewed opportunistically on the next sync for that account. (Gmail stops notifying a mailbox whose watch is not renewed at least every 7 days, and recommends renewing daily. Renewal and the fallback sync are handled by the daily job in §4.7.) A successful `watch` call immediately sends one notification to the topic, so the handler must treat a notification with no new changes as a normal no-op.
 
 **Request (Pub/Sub push envelope):**
 
 ```ts
 type PubSubPush = {
   message: {
-    data: string;        // base64 of JSON: { emailAddress: string; historyId: string }
+    data: string;        // base64url of JSON: { emailAddress: string; historyId: string }
     messageId: string;
     publishTime: string;
   };
@@ -287,20 +289,45 @@ type PubSubPush = {
 };
 ```
 
-**Behavior:** decode `data`; find the account by `emailAddress`; call `users.history.list` with `startHistoryId` = the account's stored `history_id`; fetch (`format=full`) and upsert added/changed messages, apply label changes, remove deleted messages; set the account's `history_id` to the response's `historyId`. If Gmail answers 404 for the start history ID (history expired), fall back to a fresh 50-message sync. Processing is idempotent, since Pub/Sub delivers at least once.
+**Behavior:** decode `data`; find the account by `emailAddress`; call `users.history.list` with `startHistoryId` = the account's stored `history_id`, following `nextPageToken` until it is absent (up to 500 records per page); use the `messagesAdded`, `labelsAdded`, `labelsRemoved` and `messagesDeleted` fields (history records carry only `id` and `threadId`, so fetch each added or changed message with `format=full`) and upsert, apply label changes, and remove permanently deleted messages (a trashed message arrives as a `TRASH` label addition, not a deletion); set the account's `history_id` to the `historyId` of the final page's response. If Gmail answers 404 for the start history ID (history expired), fall back to a fresh 50-message sync. Processing is idempotent, since Pub/Sub delivers at least once. Gmail drops notifications above one per second per mailbox, so a later notification's `historyId` always covers earlier gaps; never rely on one notification per change.
 
-**Response `204`:** no body. An `emailAddress` with no matching account is acknowledged with `204` (nothing to do, and a retry would not help).
+**Response `204`:** no body (any 2xx acknowledges the Pub/Sub message). An `emailAddress` with no matching account, or an envelope or decoded `data` that is malformed, is also acknowledged with `204` and logged: Pub/Sub redelivers every non-2xx response, so rejecting a message that can never succeed would make it retry repeatedly.
 
 **Errors:**
 
 | Code | HTTP | Trigger |
 |---|---|---|
 | `WEBHOOK_UNAUTHENTICATED` | 401 | Missing or incorrect verification token |
-| `WEBHOOK_PAYLOAD_INVALID` | 400 | Envelope or decoded `data` malformed |
 | `GMAIL_TOKEN_REVOKED` | 401 | Token revoked while fetching the delta |
 | `GMAIL_RATE_LIMITED` | 429 | Gmail rate limit (Pub/Sub will retry) |
 | `GMAIL_UPSTREAM_ERROR` | 502 | Gmail 5xx or unexpected (Pub/Sub will retry) |
 | `INTERNAL_ERROR` | 500 | Unhandled |
+
+### 4.7 Daily maintenance job
+`POST /api/cron/maintenance` (outside `/api/v1`; implemented in `api/cron/maintenance.ts`, triggered once per day by a Vercel scheduled job configured in `vercel.json`, which is not client-facing).
+
+**Auth:** `Authorization: Bearer <CRON_SECRET>`, compared in constant time. Not the user JWT.
+
+**Behavior:** for every account without `reauth_required`: (1) call `users.watch` to renew the watch and store the new `expiration`; the `historyId` in the watch response is ignored, and the stored `history_id` is not overwritten, so no changes are skipped; (2) if `last_synced_at` is older than 24 hours, run one incremental `users.history.list` sync exactly as in §4.6 (including the expired-history 404 fallback to a fresh 50-message sync). A `GMAIL_TOKEN_REVOKED` result for one account sets `reauth_required = true` for it and processing continues with the next account. Any other per-account failure is logged and does not stop the run. The job never fetches message lists or loops more than once per account per run.
+
+**Response `200`:**
+
+```ts
+type MaintenanceResponse = {
+  accounts: number;       // accounts processed
+  watchRenewed: number;
+  synced: number;         // accounts that ran a fallback sync
+  reauthRequired: number; // accounts newly flagged this run
+  failed: number;         // other per-account failures
+};
+```
+
+**Errors:**
+
+| Code | HTTP | Trigger |
+|---|---|---|
+| `UNAUTHENTICATED` | 401 | Missing or incorrect `CRON_SECRET` |
+| `INTERNAL_ERROR` | 500 | Unhandled failure outside per-account processing |
 
 ## 5. Data model — stored message
 
@@ -333,7 +360,7 @@ Table `messages`. One row per Gmail message per user. Source paths refer to the 
 
 Required indexes: `UNIQUE (user_id, gmail_id)`; `(user_id, internal_date DESC, gmail_id DESC)` for list paging; partial `(user_id, internal_date DESC) WHERE NOT is_read` for the unread filter; GIN on `label_ids`.
 
-Supporting tables (columns defined by the schema session, constrained by this contract): `users` (`id uuid`, `google_sub text UNIQUE`, `email text`, `created_at`), `gmail_accounts` or equivalent holding `refresh_token_encrypted bytea`, `history_id`, `last_synced_at`, `watch_expiration timestamptz`.
+Supporting tables (columns defined by the schema session, constrained by this contract): `users` (`id uuid`, `google_sub text UNIQUE`, `email text`, `created_at`), `gmail_accounts` or equivalent holding `refresh_token_encrypted bytea`, `history_id`, `last_synced_at`, `watch_expiration timestamptz`, `reauth_required boolean` default false (set when Gmail reports the refresh token revoked; cleared when the user completes OAuth again). `watch_expiration` comes from the `watch` response's `expiration` (epoch milliseconds).
 
 API ↔ column mapping: `Message.id` = `gmail_id`; `from` = (`from_name`, `from_email`); `date` = `date_header`; `messageIdHeader` = `message_id_header`; `text`/`html` = `body_text`/`body_html`; `isRead` = `is_read`; timestamps serialized as ISO 8601 UTC.
 
@@ -368,3 +395,4 @@ These match `.env.example`; `.env` is local and git-ignored.
 | `JWT_SECRET` | Signs the Bearer JWT and the OAuth `state` JWT (A1) |
 | `ENCRYPTION_KEY` | Encrypts refresh tokens at rest (A5) |
 | `FRONTEND_URL` | Post-login redirect target (local: `http://localhost:3001`) |
+| `CRON_SECRET` | Bearer secret that authorizes the daily maintenance job (§4.7) |
