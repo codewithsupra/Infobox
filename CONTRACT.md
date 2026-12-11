@@ -1,6 +1,6 @@
 # VibeMail Engine — CONTRACT
 
-Status: draft v1.2 (amended to align with BUILD_SEQUENCE.md and .env.example: Pub/Sub webhook in scope, 50-message initial sync, Supabase as the database, `/api/v1` route prefix, Vercel functions, env var names, webhook verification token). Any change to sections 3–6 requires an amendment to this file in the same PR.
+Status: draft v1.3 (amended to align with BUILD_SEQUENCE.md, .env.example and CLAUDE.md: Bearer JWT auth, webhook at `/webhook/gmail`, session branch ownership, Pub/Sub webhook in scope, 50-message initial sync, Supabase as the database, `/api/v1` route prefix, Vercel functions, env var names, webhook verification token). Any change to sections 3–6 requires an amendment to this file in the same PR.
 
 ## 1. Purpose, scope, assumptions
 
@@ -10,8 +10,8 @@ The VibeMail Engine is a Next.js (TypeScript) backend, deployed on Vercel, with 
 
 **Assumptions (not confirmed by the owner; change here first if wrong):**
 
-- A1. After the OAuth callback the client authenticates with an httpOnly, signed, `SameSite=Lax` session cookie (`vm_session`) whose value is a JWT signed with `JWT_SECRET`. Gmail tokens never leave the server.
-- A2. The stored copy is synced from Gmail on OAuth callback (initial sync of the most recent 50 messages), on Pub/Sub push notification (§4.6), and on demand via the list endpoint when `synced_at` for the account is older than 60 seconds. All incremental syncs use `historyId`.
+- A1. After the OAuth callback the client authenticates with a JWT Bearer token (`Authorization: Bearer <jwt>`): HS256, signed with `JWT_SECRET`, claims `sub` (user id), `iat`, `exp` (7 days). Gmail tokens never leave the server. The callback hands the JWT to the frontend in the URL fragment of the redirect (`FRONTEND_URL/#token=<jwt>`), never in the query string. (Supersedes the earlier cookie-session assumption.)
+- A2. The stored copy is synced from Gmail on OAuth callback (initial sync of the most recent 50 messages), on Pub/Sub push notification (§4.6), and on demand via the list endpoint when `synced_at` for the account is older than 60 seconds. All incremental syncs use `historyId`. **No polling:** the Engine never runs a timer, cron or loop that asks Gmail for new messages. Only the three request-triggered paths above may fetch from Gmail (the on-demand path fires only when a client calls list, and the webhook falls back to a fresh 50-message sync only when Gmail reports the history ID expired).
 - A3. The "four core endpoints" are OAuth callback, message list, message send, and mark-as-read. Mark-as-read is specified as both single and batch, and a Pub/Sub webhook receiver and OAuth start route support them, so this contract defines **seven routes** in total (§4.1–§4.6). BUILD_SEQUENCE unit 6 ("all four endpoints") means the four core endpoints, with mark-as-read counted once.
 - A4. OAuth scope is `https://www.googleapis.com/auth/gmail.modify` (covers read, send, label changes) plus `openid email`.
 - A5. Refresh tokens are encrypted at rest (AES-256-GCM, key from `ENCRYPTION_KEY`).
@@ -34,7 +34,7 @@ The project is complete when **all** of the following are true.
 ## 3. Conventions
 
 ### 3.1 Authentication
-All endpoints except the OAuth callback require a valid `vm_session` cookie. Missing or invalid → `UNAUTHENTICATED` (401).
+All client endpoints except the OAuth callback require `Authorization: Bearer <jwt>` (A1). Missing, malformed, expired or badly signed → `UNAUTHENTICATED` (401). Two exceptions in the same spirit as the callback: the OAuth start route (§4.1) cannot require a token because it begins login, and the Pub/Sub webhook (§4.6) is called by Google and uses its own verification token.
 
 ### 3.2 Error envelope
 Every non-2xx JSON response has this body, and no other shape:
@@ -53,11 +53,11 @@ type ErrorResponse = {
 
 | Code | HTTP | Meaning |
 |---|---|---|
-| `UNAUTHENTICATED` | 401 | No or invalid session cookie |
+| `UNAUTHENTICATED` | 401 | Missing or invalid Bearer JWT |
 | `VALIDATION_FAILED` | 400 | Request body/query failed schema validation; `details.fields` lists problems |
 | `CURSOR_INVALID` | 400 | Pagination cursor malformed or from a different filter set |
 | `NOT_FOUND` | 404 | Message does not exist for this user |
-| `OAUTH_STATE_MISMATCH` | 400 | `state` missing or does not match the cookie set at login start |
+| `OAUTH_STATE_MISMATCH` | 400 | `state` missing, expired, or not a valid signed state issued by the start route |
 | `OAUTH_CODE_INVALID` | 400 | Google rejected the authorization `code` |
 | `OAUTH_SCOPE_DENIED` | 403 | User did not grant `gmail.modify` |
 | `OAUTH_NO_REFRESH_TOKEN` | 400 | Google returned no refresh token (user must re-consent) |
@@ -101,12 +101,12 @@ type Message = {
 ## 4. Endpoint contracts
 
 ### 4.1 OAuth start (supporting route)
-`GET /api/v1/auth/google/start` — sets a signed `oauth_state` cookie and 302-redirects to Google's consent URL with `access_type=offline`, `prompt=consent`, scope per A4. No typed errors beyond `INTERNAL_ERROR`. (Included because the callback's `state` check depends on it.)
+`GET /api/v1/auth/google/start` — 302-redirects to Google's consent URL, with `state` set to a short-lived (10 minute) JWT signed with `JWT_SECRET`, and with `access_type=offline`, `prompt=consent`, scope per A4. No typed errors beyond `INTERNAL_ERROR`. (Included because the callback's `state` check depends on it.)
 
 ### 4.2 OAuth callback
 `GET /api/v1/auth/google/callback`
 
-**Auth:** none (establishes the session).
+**Auth:** none (establishes the JWT).
 
 **Request (query):**
 
@@ -118,9 +118,9 @@ type CallbackQuery = {
 };
 ```
 
-**Behavior:** verify `state` against the `oauth_state` cookie; exchange `code`; confirm granted scopes include `gmail.modify`; upsert user by Google `sub`; store encrypted refresh token; run initial sync (A2); set `vm_session`; clear `oauth_state`.
+**Behavior:** verify the signed `state` (signature and expiry); exchange `code`; confirm granted scopes include `gmail.modify`; upsert user by Google `sub`; store encrypted refresh token; run initial sync (A2); mint the JWT (A1); register the Gmail watch (§4.6).
 
-**Success:** `302` redirect to `FRONTEND_URL`, with `Set-Cookie: vm_session=…`. No JSON body.
+**Success:** `302` redirect to `FRONTEND_URL/#token=<jwt>`. No JSON body, no cookie.
 
 **Errors** (JSON `ErrorResponse`, no redirect):
 
@@ -136,7 +136,7 @@ type CallbackQuery = {
 ### 4.3 Message list
 `GET /api/v1/messages`
 
-**Auth:** session cookie.
+**Auth:** Bearer JWT.
 
 **Request (query):**
 
@@ -164,7 +164,7 @@ The cursor encodes `(internalDate, id)` of the last item plus a hash of the acti
 
 | Code | HTTP | Trigger |
 |---|---|---|
-| `UNAUTHENTICATED` | 401 | No/invalid session |
+| `UNAUTHENTICATED` | 401 | Missing/invalid Bearer JWT |
 | `VALIDATION_FAILED` | 400 | `limit` out of range, `unread` not boolean |
 | `CURSOR_INVALID` | 400 | Cursor undecodable or filter hash mismatch |
 | `GMAIL_TOKEN_REVOKED` | 401 | On-demand sync (A2) found the token revoked |
@@ -177,7 +177,7 @@ If on-demand sync fails but a stored copy exists, the Engine serves the stored c
 ### 4.4 Message send
 `POST /api/v1/messages/send` — `Content-Type: application/json`
 
-**Auth:** session cookie.
+**Auth:** Bearer JWT.
 
 **Request:**
 
@@ -202,7 +202,7 @@ type SendRequest = {
 
 | Code | HTTP | Trigger |
 |---|---|---|
-| `UNAUTHENTICATED` | 401 | No/invalid session |
+| `UNAUTHENTICATED` | 401 | Missing/invalid Bearer JWT |
 | `VALIDATION_FAILED` | 400 | Empty `to`, invalid email, neither `text` nor `html`, header injection chars in `subject`, `inReplyTo` without `threadId` |
 | `NOT_FOUND` | 404 | `threadId` not found in Gmail for this account |
 | `GMAIL_TOKEN_REVOKED` | 401 | Token revoked |
@@ -225,7 +225,7 @@ Send is **not** idempotent; clients must not blindly retry after `GMAIL_UPSTREAM
 
 | Code | HTTP | Trigger |
 |---|---|---|
-| `UNAUTHENTICATED` | 401 | No/invalid session |
+| `UNAUTHENTICATED` | 401 | Missing/invalid Bearer JWT |
 | `NOT_FOUND` | 404 | No stored message with this id for this user, or Gmail returns 404 |
 | `GMAIL_TOKEN_REVOKED` | 401 | Token revoked |
 | `GMAIL_RATE_LIMITED` | 429 | Gmail rate limit |
@@ -258,7 +258,7 @@ type BatchReadResponse = {
 
 | Code | HTTP | Trigger |
 |---|---|---|
-| `UNAUTHENTICATED` | 401 | No/invalid session |
+| `UNAUTHENTICATED` | 401 | Missing/invalid Bearer JWT |
 | `VALIDATION_FAILED` | 400 | `ids` empty, >100, duplicates, or non-strings |
 | `GMAIL_TOKEN_REVOKED` | 401 | Token revoked |
 | `GMAIL_RATE_LIMITED` | 429 | Gmail rate limit |
@@ -268,9 +268,9 @@ type BatchReadResponse = {
 If every id is unknown, the response is still `200` with all results `ok: false`.
 
 ### 4.6 Pub/Sub webhook receiver
-`POST /api/webhook/gmail`
+`POST /webhook/gmail` (outside `/api/v1`; implemented in `api/webhook/gmail.ts` with a `vercel.json` rewrite from `/webhook/gmail`)
 
-**Auth:** not the session cookie. The Pub/Sub push subscription's endpoint URL carries `?token=<GOOGLE_PUBSUB_VERIFICATION_TOKEN>`; the Engine compares it to `GOOGLE_PUBSUB_VERIFICATION_TOKEN` in constant time and rejects any mismatch or missing token.
+**Auth:** not the Bearer JWT. The Pub/Sub push subscription's endpoint URL carries `?token=<GOOGLE_PUBSUB_VERIFICATION_TOKEN>`; the Engine compares it to `GOOGLE_PUBSUB_VERIFICATION_TOKEN` in constant time and rejects any mismatch or missing token.
 
 **Setup:** on OAuth callback (§4.2) the Engine calls `users.watch` for the account with topic `GOOGLE_PUBSUB_TOPIC`, and stores the returned `historyId` and `expiration`. A watch expiring within 24 hours is renewed on the next sync for that account.
 
@@ -339,9 +339,9 @@ API ↔ column mapping: `Message.id` = `gmail_id`; `from` = (`from_name`, `from_
 
 ## 6. Two-session build and sequencing rule
 
-**Session A — server logic.** Route handlers, Gmail client wrapper, MIME builder, sync logic, validation, error mapping, and the full test suite (AC1, AC4). Tests run against a mocked Gmail client and an in-memory or fake store behind a repository interface; Session A does not require a real database.
+**Session A — server logic** (branch `main`; owns `src/` and `api/`, including `src/db/` and `src/types/`). Route handlers, Gmail client wrapper, MIME builder, sync logic, validation, error mapping, and the full test suite (AC1, AC4). Tests run against a mocked Gmail client and an in-memory or fake store behind a repository interface; Session A does not require a real database.
 
-**Session B — schema.** Raw SQL migrations implementing §5 exactly (tables, constraints, indexes), plus any seed or rollback scripts.
+**Session B — schema** (branch `schema`; owns `migrations/` and `types/` at the repo root, and never writes to `src/db/`). Raw SQL migrations in `migrations/` implementing §5 exactly (tables, constraints, indexes), plus any seed or rollback scripts, and database row types in `types/` generated from or matching those migrations. Session A defines its own types in `src/types/` and does not import from `types/` before B has merged.
 
 **The rule: server logic ships and its tests pass before the schema is reviewed or merged.**
 
@@ -365,6 +365,6 @@ These match `.env.example`; `.env` is local and git-ignored.
 | `GOOGLE_PUBSUB_TOPIC` | Topic for `users.watch` (`projects/<id>/topics/<name>`) |
 | `GOOGLE_PUBSUB_VERIFICATION_TOKEN` | Shared secret checked on webhook pushes (§4.6) |
 | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | Database access; the service-role key bypasses row-level security, so every query must filter by `user_id` |
-| `JWT_SECRET` | Signs the `vm_session` JWT (A1) |
+| `JWT_SECRET` | Signs the Bearer JWT and the OAuth `state` JWT (A1) |
 | `ENCRYPTION_KEY` | Encrypts refresh tokens at rest (A5) |
 | `FRONTEND_URL` | Post-login redirect target (local: `http://localhost:3001`) |
