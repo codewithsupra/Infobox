@@ -1,4 +1,4 @@
-import { ProviderError } from '../providers/errors';
+import { ProviderError, SENT_BUT_UNREADABLE } from '../providers/errors';
 import { NoRefreshTokenError } from '../providers/gmail/auth';
 import { SendValidationError } from '../send';
 
@@ -70,6 +70,9 @@ export function toApiError(err: unknown, log: (message: string, detail?: unknown
       case 'scope_denied':
         return new ApiError('OAUTH_SCOPE_DENIED', 'Mailbox access was not granted.');
       default:
+        if (err.message.includes(SENT_BUT_UNREADABLE)) {
+          return new ApiError('GMAIL_UPSTREAM_ERROR', 'The message was sent, but it could not be read back. Do not retry the send.');
+        }
         log('upstream provider error', err);
         return new ApiError('GMAIL_UPSTREAM_ERROR', 'Gmail returned an error; try again later.');
     }

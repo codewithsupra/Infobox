@@ -177,3 +177,49 @@ export function readHandler(getApp: () => App): Handler {
     () => getApp().now(),
   );
 }
+
+// ---------------------------------------------------------------- batch mark as read
+
+const MAX_BATCH = 100;
+
+type BatchResult = { id: string; ok: true } | { id: string; ok: false; error: { code: 'NOT_FOUND'; message: string } };
+
+/** POST /api/v1/messages/read: ids 1..100, unique strings. Unknown ids are reported per id, not failed globally. */
+export function batchReadHandler(getApp: () => App): Handler {
+  return withAuth(
+    () => getApp().config.jwtSecret,
+    async (req, { userId }) => {
+      const app = getApp();
+      const ids = (req.body as { ids?: unknown } | null | undefined)?.ids;
+      const problem =
+        !Array.isArray(ids) || ids.length === 0
+          ? 'must be a non-empty array'
+          : ids.length > MAX_BATCH
+            ? `must have at most ${MAX_BATCH} ids`
+            : ids.some((id) => typeof id !== 'string' || id === '')
+              ? 'must contain only non-empty strings'
+              : new Set(ids).size !== ids.length
+                ? 'must not contain duplicates'
+                : null;
+      if (problem) throw new ApiError('VALIDATION_FAILED', 'The request failed validation.', { fields: { ids: problem } });
+      const wanted = ids as string[];
+
+      const user = await requireUser(app, userId);
+      const known: string[] = [];
+      for (const id of wanted) if (await app.messages.getMessageRow(user.id, id)) known.push(id);
+
+      const updated = new Set<string>();
+      if (known.length > 0) {
+        const states = await withMailbox(app, user, (mailbox) => mailbox.setReadState(known, true));
+        for (const state of states) {
+          if (await app.messages.updateLabels(user.id, state.id, state.labels)) updated.add(state.id);
+        }
+      }
+      const results: BatchResult[] = wanted.map((id) =>
+        updated.has(id) ? { id, ok: true } : { id, ok: false, error: { code: 'NOT_FOUND', message: 'No message with this id was found.' } },
+      );
+      return { status: 200, body: { results } };
+    },
+    () => getApp().now(),
+  );
+}

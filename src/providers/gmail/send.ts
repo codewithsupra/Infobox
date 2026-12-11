@@ -1,4 +1,4 @@
-import { ProviderError } from '../errors';
+import { ProviderError, SENT_BUT_UNREADABLE } from '../errors';
 import type { ProviderMessage, SendInput } from '../../types/provider';
 import { mapGoogleError } from './map-error';
 import { buildRawMessage } from './mime';
@@ -47,7 +47,7 @@ export async function sendGmailMessage(api: GmailSendApi, input: SendInput): Pro
     const mapped = mapGoogleError(err);
     throw new ProviderError(
       'upstream',
-      `message ${sentId} was sent but could not be read back; do not retry the send. ${mapped.message}`,
+      `message ${sentId} ${SENT_BUT_UNREADABLE}; do not retry the send. ${mapped.message}`,
       { cause: err },
     );
   }

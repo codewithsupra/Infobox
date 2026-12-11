@@ -26,7 +26,8 @@ Units 1 (provider interface, `src/types/provider.ts`), 2 (Gmail OAuth layer, `sr
 
 ## Commands
 
-- `npm test`: Jest (ts-jest, `--runInBand`); tests live in `tests/**/*.test.ts`. Single file: `npx jest tests/unit/gmail-auth.test.ts`; single test: `npx jest -t "<name>"`.
+- `npm test`: the unit project, then the integration project, each in its own in-band Jest process (together in one process they exhaust the default heap). `npm run test:unit` runs `tests/unit/**/*.test.ts` (fakes, no network). `npm run test:integration` runs `tests/integration/**/*.int.test.ts` against a **live** Supabase (SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY from `.env` or the environment); Supabase is never mocked there, only Gmail/Google. The integration project's global setup fails the whole run (never skips) when the database is unreachable or its tables do not match CONTRACT.md §5. Every row a run creates is tagged and deleted afterwards.
+- Local database for the integration suite: `eval "$(npm run -s stack:up)"` starts Postgres + PostgREST in Docker from `tests/integration/local-stack/schema.sql` (a throwaway copy of §5; the schema session's `migrations/` remain the source of truth) and exports the two variables; `npm run stack:down` removes it. Single file: `npx jest tests/unit/gmail-auth.test.ts`; single test: `npx jest -t "<name>"`.
 - `npm run lint`: ESLint (typescript-eslint; `no-explicit-any` is an error).
 - `npm run typecheck`: `tsc --noEmit`. `npm run build`: `tsc` (emits to the gitignored `dist/`).
 - `.env` is local and git-ignored. `.env.example` is the committed template, and CONTRACT.md §7 documents each variable.

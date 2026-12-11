@@ -5,6 +5,7 @@ import start from '../../api/v1/auth/google/start';
 import list from '../../api/v1/messages/index';
 import read from '../../api/v1/messages/[id]/read';
 import send from '../../api/v1/messages/send';
+import batchRead from '../../api/v1/messages/read';
 import webhook from '../../api/webhook/gmail';
 import renewWatch from '../../api/cron/renew-watch';
 
@@ -22,6 +23,7 @@ const ROUTES: Route[] = [
   { pattern: /^\/api\/v1\/auth\/google\/callback$/, params: [], fn: callback },
   { pattern: /^\/api\/v1\/messages$/, params: [], fn: list },
   { pattern: /^\/api\/v1\/messages\/send$/, params: [], fn: send },
+  { pattern: /^\/api\/v1\/messages\/read$/, params: [], fn: batchRead },
   { pattern: /^\/api\/v1\/messages\/([^/]+)\/read$/, params: ['id'], fn: read },
   { pattern: /^\/webhook\/gmail$/, params: [], fn: webhook },
   { pattern: /^\/api\/cron\/renew-watch$/, params: [], fn: renewWatch },

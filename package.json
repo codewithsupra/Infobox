@@ -8,13 +8,17 @@
     "test": "tests"
   },
   "scripts": {
-    "test": "jest --runInBand",
+    "test": "npm run test:unit && npm run test:integration",
     "db:push": "supabase db push",
     "db:types": "supabase gen types typescript --linked > types/database.ts",
     "build": "npx tsc",
     "dev": "ts-node src/index.ts",
     "lint": "eslint .",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:unit": "jest --selectProjects unit --runInBand",
+    "test:integration": "jest --selectProjects integration --runInBand",
+    "stack:up": "tests/integration/local-stack/up.sh",
+    "stack:down": "tests/integration/local-stack/down.sh"
   },
   "repository": {
     "type": "git",
