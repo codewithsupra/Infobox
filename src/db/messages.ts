@@ -6,6 +6,8 @@ import { getSupabase } from './client';
 export interface MessagesStore {
   /** Upserts on (user_id, gmail_id) and returns how many messages were written. */
   upsertMessages(userId: string, messages: ProviderMessage[]): Promise<number>;
+  /** Removes permanently deleted messages (by provider id) for this user only. */
+  deleteMessages(userId: string, ids: string[]): Promise<void>;
 }
 
 export interface MessageRow {
@@ -74,6 +76,17 @@ export function createSupabaseMessagesStore(client: SupabaseClient = getSupabase
         written += rows.length;
       }
       return written;
+    },
+
+    async deleteMessages(userId, ids) {
+      for (let i = 0; i < ids.length; i += UPSERT_CHUNK) {
+        const { error } = await client
+          .from('messages')
+          .delete()
+          .eq('user_id', userId)
+          .in('gmail_id', ids.slice(i, i + UPSERT_CHUNK));
+        if (error) throw new Error(`messages.deleteMessages failed: ${error.message}`);
+      }
     },
   };
 }

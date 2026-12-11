@@ -32,6 +32,9 @@ class MemoryMessages implements MessagesStore {
     for (const m of messages) this.rows.set(`${userId}:${m.id}`, m);
     return messages.length;
   }
+  async deleteMessages(userId: string, ids: string[]): Promise<void> {
+    for (const id of ids) this.rows.delete(`${userId}:${id}`);
+  }
 }
 
 function mailbox(total: number, pageSize: number, events: string[] = []) {

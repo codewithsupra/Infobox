@@ -289,19 +289,18 @@ type PubSubPush = {
 };
 ```
 
-**Behavior:** decode `data`; find the account by `emailAddress`; call `users.history.list` with `startHistoryId` = the account's stored `history_id`, following `nextPageToken` until it is absent (up to 500 records per page); use the `messagesAdded`, `labelsAdded`, `labelsRemoved` and `messagesDeleted` fields (history records carry only `id` and `threadId`, so fetch each added or changed message with `format=full`) and upsert, apply label changes, and remove permanently deleted messages (a trashed message arrives as a `TRASH` label addition, not a deletion); set the account's `history_id` to the `historyId` of the final page's response. If Gmail answers 404 for the start history ID (history expired), fall back to a fresh 50-message sync. Processing is idempotent, since Pub/Sub delivers at least once. Gmail drops notifications above one per second per mailbox, so a later notification's `historyId` always covers earlier gaps; never rely on one notification per change.
+**Behavior:** decode `data`; find the account by `emailAddress`; call `users.history.list` with `startHistoryId` = the account's stored `history_id`, following `nextPageToken` until it is absent (up to 500 records per page); use the `messagesAdded`, `labelsAdded`, `labelsRemoved` and `messagesDeleted` fields (history records carry only `id` and `threadId`, so fetch each added or changed message with `format=full`) and upsert, apply label changes, and remove permanently deleted messages (a trashed message arrives as a `TRASH` label addition, not a deletion); set the account's `history_id` to the notification's `historyId`, or to the final page's `historyId` if that is larger (a cursor never moves backwards). A notification whose `historyId` is not newer than the stored `history_id` (a duplicate, an out-of-order one, or the notification the watch itself sends) is skipped without calling Gmail. An account with no stored `history_id` gets a fresh 50-message sync. **The acknowledgement comes first:** the handler verifies the token, answers `200` immediately, and does all of the above afterwards (on Vercel the function must be kept alive for it, e.g. with `waitUntil`). If Gmail answers 404 for the start history ID (history expired), fall back to a fresh 50-message sync. Processing is idempotent, since Pub/Sub delivers at least once. Gmail drops notifications above one per second per mailbox, so a later notification's `historyId` always covers earlier gaps; never rely on one notification per change.
 
-**Response `204`:** no body (any 2xx acknowledges the Pub/Sub message). An `emailAddress` with no matching account, or an envelope or decoded `data` that is malformed, is also acknowledged with `204` and logged: Pub/Sub redelivers every non-2xx response, so rejecting a message that can never succeed would make it retry repeatedly.
+**Response `200`:** no body (any 2xx acknowledges the Pub/Sub message), sent before any processing. An `emailAddress` with no matching account, or an envelope or decoded `data` that is malformed, is also acknowledged with `200` and logged: Pub/Sub redelivers every non-2xx response, so rejecting a message that can never succeed would make it retry repeatedly.
 
 **Errors:**
 
 | Code | HTTP | Trigger |
 |---|---|---|
 | `WEBHOOK_UNAUTHENTICATED` | 401 | Missing or incorrect verification token |
-| `GMAIL_TOKEN_REVOKED` | 401 | Token revoked while fetching the delta |
-| `GMAIL_RATE_LIMITED` | 429 | Gmail rate limit (Pub/Sub will retry) |
-| `GMAIL_UPSTREAM_ERROR` | 502 | Gmail 5xx or unexpected (Pub/Sub will retry) |
-| `INTERNAL_ERROR` | 500 | Unhandled |
+| `INTERNAL_ERROR` | 500 | The handler itself failed before it could acknowledge |
+
+Because the acknowledgement precedes processing, a failure while fetching the delta (Gmail 429 or 5xx, revoked token, store error) is logged and **cannot** cause a Pub/Sub retry, and no `GMAIL_*` code is returned. A revoked token additionally sets `reauth_required`. Nothing is lost: `history_id` only advances after a successful sync, so the next notification (or the daily fallback sync, §4.7) covers the same delta.
 
 ### 4.7 Daily maintenance job
 `POST /api/cron/maintenance` (outside `/api/v1`; implemented in `api/cron/maintenance.ts`, triggered once per day by a Vercel scheduled job configured in `vercel.json`, which is not client-facing).

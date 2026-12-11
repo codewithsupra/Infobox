@@ -46,6 +46,8 @@ export interface UsersStore {
   /** Inserts or updates on google_id; clears reauth_required (a fresh login). */
   upsertUser(input: UpsertUserInput): Promise<UserRecord>;
   getUserTokens(googleId: string): Promise<UserRecord | null>;
+  /** Finds the account for a mailbox address (case-insensitive); null when none matches. */
+  findUserByEmail(email: string): Promise<UserRecord | null>;
   updateUserTokens(googleId: string, update: TokenUpdate): Promise<void>;
   saveWatch(googleId: string, watch: WatchState): Promise<void>;
   /** Records the change cursor (history_id) and last_synced_at after a sync. */
@@ -112,6 +114,15 @@ export function createSupabaseUsersStore(client: SupabaseClient = getSupabase())
       const { data, error } = await client.from('users').select(COLUMNS).eq('google_id', googleId).maybeSingle();
       if (error) fail('getUserTokens', error);
       return data ? toRecord(data as unknown as UserRow) : null;
+    },
+
+    async findUserByEmail(email) {
+      // ilike is case-insensitive; escape the wildcard characters (underscore is common in addresses).
+      const pattern = email.replace(/[\\%_]/g, (c) => `\\${c}`);
+      const { data, error } = await client.from('users').select(COLUMNS).ilike('email', pattern).limit(1);
+      if (error) fail('findUserByEmail', error);
+      const row = (data as unknown as UserRow[] | null)?.[0];
+      return row ? toRecord(row) : null;
     },
 
     async updateUserTokens(googleId, update) {

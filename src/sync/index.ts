@@ -1,6 +1,7 @@
 import type { MessagesStore } from '../db/messages';
 import type { UsersStore } from '../db/users';
-import type { AccountSession } from '../types/provider';
+import { ProviderError } from '../providers/errors';
+import type { AccountSession, ProviderMessage } from '../types/provider';
 
 /** The initial sync fetches this many of the most recent messages. */
 export const INITIAL_SYNC_LIMIT = 50;
@@ -66,4 +67,85 @@ export async function runInitialSync(
     syncedAt: (deps.now ?? (() => new Date()))().toISOString(),
   });
   return { synced, syncCursor };
+}
+
+export interface IncrementalSyncDeps {
+  mailbox: Pick<AccountSession, 'listChanges' | 'getMessage' | 'listMessages' | 'getSyncCursor'>;
+  messages: MessagesStore;
+  users: Pick<UsersStore, 'saveSyncState'>;
+  now?: () => Date;
+  /** Label for the fresh-sync fallback (Gmail: INBOX). */
+  fallbackLabel?: string;
+}
+
+export interface IncrementalSyncResult {
+  /** Messages written (new or modified). */
+  upserted: number;
+  deleted: number;
+  /** True when the stored cursor had expired and a fresh sync ran instead. */
+  fullResync: boolean;
+  syncCursor: string;
+}
+
+const FETCH_CONCURRENCY = 10;
+
+/** The larger of two numeric cursors; a cursor must never move backwards. Non-numeric values: `b` wins. */
+export function maxCursor(a: string, b: string): string {
+  if (!/^\d+$/.test(a) || !/^\d+$/.test(b)) return b;
+  return BigInt(a) >= BigInt(b) ? a : b;
+}
+
+/**
+ * Applies only the delta since `sinceCursor`: fetches each added or changed message in full and upserts it,
+ * removes permanently deleted ones, then stores the new cursor. `notifiedCursor` (the cursor carried by the
+ * push notification) is stored if it is ahead of what the provider reported. Everything is idempotent, so a
+ * redelivered notification repeats harmless writes. An expired cursor falls back to a fresh 50-message sync.
+ */
+export async function runIncrementalSync(
+  deps: IncrementalSyncDeps,
+  user: SyncUser,
+  sinceCursor: string,
+  notifiedCursor?: string,
+): Promise<IncrementalSyncResult> {
+  let changes;
+  try {
+    changes = await deps.mailbox.listChanges(sinceCursor);
+  } catch (err) {
+    if (err instanceof ProviderError && err.kind === 'cursor_expired') {
+      const full = await runInitialSync(
+        { mailbox: deps.mailbox, messages: deps.messages, users: deps.users, now: deps.now },
+        user,
+        deps.fallbackLabel ? { label: deps.fallbackLabel } : {},
+      );
+      return { upserted: full.synced, deleted: 0, fullResync: true, syncCursor: full.syncCursor };
+    }
+    throw err;
+  }
+
+  const ids = [...changes.added, ...changes.changed].filter((id) => !changes.deleted.includes(id));
+  const fetched: ProviderMessage[] = [];
+  for (let i = 0; i < ids.length; i += FETCH_CONCURRENCY) {
+    const batch = await Promise.all(
+      ids.slice(i, i + FETCH_CONCURRENCY).map(async (id) => {
+        try {
+          return await deps.mailbox.getMessage(id);
+        } catch (err) {
+          // Removed between the history call and the fetch: the next delta reports it as deleted.
+          if (err instanceof ProviderError && err.kind === 'not_found') return null;
+          throw err;
+        }
+      }),
+    );
+    for (const message of batch) if (message) fetched.push(message);
+  }
+
+  const upserted = fetched.length > 0 ? await deps.messages.upsertMessages(user.id, fetched) : 0;
+  if (changes.deleted.length > 0) await deps.messages.deleteMessages(user.id, changes.deleted);
+
+  const syncCursor = notifiedCursor ? maxCursor(changes.nextSyncCursor, notifiedCursor) : changes.nextSyncCursor;
+  await deps.users.saveSyncState(user.googleId, {
+    historyId: syncCursor,
+    syncedAt: (deps.now ?? (() => new Date()))().toISOString(),
+  });
+  return { upserted, deleted: changes.deleted.length, fullResync: false, syncCursor };
 }
