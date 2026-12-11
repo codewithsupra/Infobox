@@ -3,7 +3,7 @@ do $$
 declare
   t text;
 begin
-  foreach t in array array['users', 'gmail_accounts', 'messages'] loop
+  foreach t in array array['users', 'messages'] loop
     if to_regclass(format('public.%I', t)) is not null then
       execute format('drop policy if exists deny_all on %I', t);
       execute format('alter table %I disable row level security', t);
