@@ -1,3 +1,9 @@
 {
-  "rewrites": [{ "source": "/webhook/gmail", "destination": "/api/webhook/gmail" }]
+  "rewrites": [{ "source": "/webhook/gmail", "destination": "/api/webhook/gmail" }],
+  "crons": [
+    {
+      "path": "/api/cron/renew-watch",
+      "schedule": "0 6 * * *"
+    }
+  ]
 }

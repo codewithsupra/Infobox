@@ -5,6 +5,8 @@ export interface AppConfig {
   frontendUrl: string;
   pubsubVerificationToken: string;
   pubsubTopic: string;
+  /** CRON_SECRET; unset means the cron route rejects every call. */
+  cronSecret: string | undefined;
   google: ProviderConfig;
 }
 
@@ -29,6 +31,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     frontendUrl: (env.FRONTEND_URL as string).replace(/\/+$/, ''),
     pubsubVerificationToken: env.GOOGLE_PUBSUB_VERIFICATION_TOKEN as string,
     pubsubTopic: env.GOOGLE_PUBSUB_TOPIC as string,
+    cronSecret: env.CRON_SECRET || undefined,
     google: {
       clientId: env.GOOGLE_CLIENT_ID as string,
       clientSecret: env.GOOGLE_CLIENT_SECRET as string,

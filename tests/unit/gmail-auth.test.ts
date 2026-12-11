@@ -127,6 +127,14 @@ class MemoryUsersStore implements UsersStore {
     assert.ok(row, 'saveWatch on a missing user');
     this.rows.set(googleId, { ...row, watchExpiry: watch.watchExpiry, historyId: watch.historyId });
   }
+  async saveWatchExpiry(): Promise<void> {
+    throw new Error('not used');
+  }
+
+  async listUsersNeedingWatchRenewal(): Promise<UserRecord[]> {
+    throw new Error('not used');
+  }
+
   async findUserById(id: string): Promise<UserRecord | null> {
     for (const row of this.rows.values()) if (row.id === id) return row;
     return null;

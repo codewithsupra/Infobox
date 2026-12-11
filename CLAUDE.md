@@ -19,7 +19,7 @@ TypeScript is pinned to 6.x: TypeScript 7 breaks `ts-jest` and `ts-node` (peer-d
 
 ## State of the repo
 
-Units 1 (provider interface, `src/types/provider.ts`), 2 (Gmail OAuth layer, `src/providers/gmail/`, `src/db/`) 3 (initial sync, `src/sync/`, Gmail reader and normaliser) 4 (Pub/Sub webhook receiver, `src/webhook/gmail.ts`, Gmail history reader) 5 (send layer, `src/send/index.ts`, MIME builder) and 6 (Vercel entry points: `api/`, route logic in `src/routes/`, JWT in `src/middleware/auth.ts`, envelope in `src/http/envelope.ts`) are built; later units are not. The spec files are the source of truth, so read them before writing code:
+Units 1 (provider interface, `src/types/provider.ts`), 2 (Gmail OAuth layer, `src/providers/gmail/`, `src/db/`) 3 (initial sync, `src/sync/`, Gmail reader and normaliser) 4 (Pub/Sub webhook receiver, `src/webhook/gmail.ts`, Gmail history reader) 5 (send layer, `src/send/index.ts`, MIME builder) 6 (Vercel entry points: `api/`, route logic in `src/routes/`, JWT in `src/middleware/auth.ts`, envelope in `src/http/envelope.ts`) and the watch renewal cron (`src/cron/renewWatch.ts`, `api/cron/renew-watch.ts`) are built; later units are not. The spec files are the source of truth, so read them before writing code:
 
 - `CONTRACT.md`: acceptance criteria, the route contracts (request, response, typed errors), the stored-message data model with each field's Gmail source, env vars, and the two-session sequencing rule. Any change to its sections 3–6 must amend the file in the same PR.
 - `BUILD_SEQUENCE.md`: seven units built strictly in order, each with a "Verified when" condition that must hold before starting the next.
@@ -50,7 +50,7 @@ Gmail is the only provider implemented, but it sits behind a provider interface 
 ## Never do
 
 - Never use `any` as a TypeScript type.
-- Never poll the Gmail API for new messages. Use Pub/Sub push webhooks. The only scheduled Gmail calls allowed are the once-daily maintenance job in CONTRACT.md §4.7 (watch renewal plus a fallback sync for accounts with no recent sync), because Pub/Sub notifications can be delayed or dropped.
+- Never poll the Gmail API for new messages. Use Pub/Sub push webhooks. The only scheduled Gmail calls allowed are the once-daily watch renewal job in CONTRACT.md §4.7 (a fallback sync for accounts with no recent sync is planned for it), because Pub/Sub notifications can be delayed or dropped.
 - Never store OAuth tokens in plaintext.
 - Never make Gmail API calls without the `googleapis` OAuth2 client, which handles token refresh automatically.
 - Never write to `src/db/` from the schema session.

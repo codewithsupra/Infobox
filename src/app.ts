@@ -35,7 +35,7 @@ export function createApp(config: AppConfig = loadConfig()): App {
         return { user };
       },
     },
-    openMailbox: createMailboxOpener({ config: config.google, users }),
+    openMailbox: createMailboxOpener({ config: config.google, users, pubsubTopic: config.pubsubTopic }),
     now: () => new Date(),
     log: (message, detail) => console.error(message, detail ?? ''),
   };

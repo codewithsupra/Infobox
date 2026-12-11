@@ -54,6 +54,10 @@ export interface UsersStore {
   findUserById(id: string): Promise<UserRecord | null>;
   updateUserTokens(googleId: string, update: TokenUpdate): Promise<void>;
   saveWatch(googleId: string, watch: WatchState): Promise<void>;
+  /** Stores only the new watch_expiry (a renewal): history_id is left alone so no changes are skipped. */
+  saveWatchExpiry(googleId: string, watchExpiry: string): Promise<void>;
+  /** Accounts without reauth_required whose watch_expiry is null or earlier than `before` (ISO 8601). */
+  listUsersNeedingWatchRenewal(before: string): Promise<UserRecord[]>;
   /** Records the change cursor (history_id) and last_synced_at after a sync. */
   saveSyncState(googleId: string, state: SyncState): Promise<void>;
   setReauthRequired(googleId: string, required: boolean): Promise<void>;
@@ -153,6 +157,21 @@ export function createSupabaseUsersStore(client: SupabaseClient = getSupabase())
         .update({ watch_expiry: watch.watchExpiry, history_id: watch.historyId })
         .eq('google_id', googleId);
       if (error) fail('saveWatch', error);
+    },
+
+    async saveWatchExpiry(googleId, watchExpiry) {
+      const { error } = await client.from('users').update({ watch_expiry: watchExpiry }).eq('google_id', googleId);
+      if (error) fail('saveWatchExpiry', error);
+    },
+
+    async listUsersNeedingWatchRenewal(before) {
+      const { data, error } = await client
+        .from('users')
+        .select(COLUMNS)
+        .eq('reauth_required', false)
+        .or(`watch_expiry.is.null,watch_expiry.lt.${new Date(before).toISOString()}`);
+      if (error) fail('listUsersNeedingWatchRenewal', error);
+      return ((data ?? []) as unknown as UserRow[]).map(toRecord);
     },
 
     async saveSyncState(googleId, state) {

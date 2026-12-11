@@ -61,6 +61,14 @@ export class FakeUsers implements UsersStore {
   upsertUser = (): Promise<UserRecord> => this.unused();
   updateUserTokens = (): Promise<void> => this.unused();
   saveWatch = (): Promise<void> => this.unused();
+  readonly watchExpiryWrites: Array<{ googleId: string; watchExpiry: string }> = [];
+  async saveWatchExpiry(googleId: string, watchExpiry: string): Promise<void> {
+    this.watchExpiryWrites.push({ googleId, watchExpiry });
+    for (const [id, u] of this.rows) if (u.googleId === googleId) this.rows.set(id, { ...u, watchExpiry });
+  }
+  async listUsersNeedingWatchRenewal(before: string): Promise<UserRecord[]> {
+    return [...this.rows.values()].filter((u) => !u.reauthRequired && (u.watchExpiry === null || u.watchExpiry < before));
+  }
   getUserTokens = async (googleId: string): Promise<UserRecord | null> => [...this.rows.values()].find((u) => u.googleId === googleId) ?? null;
   findUserByEmail = async (email: string): Promise<UserRecord | null> => [...this.rows.values()].find((u) => u.email === email) ?? null;
   findUserById = async (id: string): Promise<UserRecord | null> => this.rows.get(id) ?? null;
@@ -115,9 +123,14 @@ export interface FakeMailboxState {
   calls: string[];
   sent: SendInput[];
   flushes: number;
+  /** Per-account failures for watchChanges, keyed by googleId. */
+  watchFailures?: Record<string, ProviderError>;
+  /** Opened mailboxes, in order, by googleId. */
+  opened?: string[];
+  watchExpiresAt?: string;
 }
 
-export function makeMailbox(state: FakeMailboxState): OpenedMailbox {
+export function makeMailbox(state: FakeMailboxState, user?: UserRecord): OpenedMailbox {
   const guard = (name: string): void => {
     state.calls.push(name);
     if (state.failWith) throw state.failWith;
@@ -153,6 +166,12 @@ export function makeMailbox(state: FakeMailboxState): OpenedMailbox {
       guard('setReadState');
       return ids.map((id) => ({ id, labels: read ? ['INBOX'] : ['INBOX', 'UNREAD'], isRead: read }));
     },
+    async watchChanges() {
+      state.calls.push('watchChanges');
+      const failure = user ? state.watchFailures?.[user.googleId] : undefined;
+      if (failure) throw failure;
+      return { expiresAt: state.watchExpiresAt ?? '2024-05-12T00:00:00.000Z', syncCursor: '99999' };
+    },
     async flushTokenWrites() {
       state.flushes += 1;
     },
@@ -180,6 +199,7 @@ export function makeHarness(options: { users?: UserRecord[]; completeCallback?: 
       frontendUrl: FRONTEND,
       pubsubVerificationToken: 'hook-token',
       pubsubTopic: 'projects/p/topics/t',
+      cronSecret: 'cron-secret',
       google: { clientId: 'cid', clientSecret: 'cs', redirectUri: 'http://localhost/cb' },
     },
     users,
@@ -188,7 +208,10 @@ export function makeHarness(options: { users?: UserRecord[]; completeCallback?: 
       authorizationUrl: (state) => `https://accounts.google.com/o/oauth2/v2/auth?state=${encodeURIComponent(state)}&access_type=offline`,
       completeCallback: options.completeCallback ?? (async () => ({ user: [...users.rows.values()][0] })),
     },
-    openMailbox: () => makeMailbox(mailbox),
+    openMailbox: (user) => {
+      (mailbox.opened ??= []).push(user.googleId);
+      return makeMailbox(mailbox, user);
+    },
     now: () => now.value,
     log: (message, detail) => logs.push(`${message} ${typeof detail === 'string' ? detail : ''}`.trim()),
   };

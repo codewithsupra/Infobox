@@ -11,12 +11,12 @@ The VibeMail Engine is a TypeScript backend deployed as Vercel serverless functi
 **Assumptions (not confirmed by the owner; change here first if wrong):**
 
 - A1. After the OAuth callback the client authenticates with a JWT Bearer token (`Authorization: Bearer <jwt>`): HS256, signed with `JWT_SECRET`, claims `sub` (user id), `iat`, `exp` (7 days). Gmail tokens never leave the server. The callback hands the JWT to the frontend in the URL fragment of the redirect (`FRONTEND_URL/#token=<jwt>`), never in the query string. (Supersedes the earlier cookie-session assumption.)
-- A2. The stored copy is synced from Gmail on OAuth callback (initial sync of the most recent 50 messages), on Pub/Sub push notification (§4.6), and on demand via the list endpoint when `synced_at` for the account is older than 60 seconds. All incremental syncs use `historyId`. **No polling:** the Engine never runs a loop or timer that repeatedly asks Gmail for new messages. Gmail is read only on these bounded, event-driven or safety-net paths: OAuth callback, Pub/Sub push, a client's list call (on demand), the webhook's expired-history fallback, and the once-daily maintenance job in §4.7 (watch renewal plus a fallback sync for accounts with no recent sync). Push notifications can be delayed or dropped, which is why the daily fallback exists.
-- A3. The "four core endpoints" are OAuth callback, message list, message send, and mark-as-read. Mark-as-read is specified as both single and batch, and a Pub/Sub webhook receiver, an OAuth start route, and a scheduled maintenance route (§4.7) support them, so this contract defines **eight routes** in total (§4.1–§4.7). BUILD_SEQUENCE unit 6 ("all four endpoints") means the four core endpoints, with mark-as-read counted once.
+- A2. The stored copy is synced from Gmail on OAuth callback (initial sync of the most recent 50 messages), on Pub/Sub push notification (§4.6), and on demand via the list endpoint when `synced_at` for the account is older than 60 seconds. All incremental syncs use `historyId`. **No polling:** the Engine never runs a loop or timer that repeatedly asks Gmail for new messages. Gmail is read only on these bounded, event-driven or safety-net paths: OAuth callback, Pub/Sub push, a client's list call (on demand), the webhook's expired-history fallback, and the once-daily job in §4.7 (watch renewal; a fallback sync for accounts with no recent sync is planned). Push notifications can be delayed or dropped, which is why the daily fallback is planned.
+- A3. The "four core endpoints" are OAuth callback, message list, message send, and mark-as-read. Mark-as-read is specified as both single and batch, and a Pub/Sub webhook receiver, an OAuth start route, and a scheduled watch renewal route (§4.7) support them, so this contract defines **eight routes** in total (§4.1–§4.7). BUILD_SEQUENCE unit 6 ("all four endpoints") means the four core endpoints, with mark-as-read counted once.
 - A4. OAuth scope is `https://www.googleapis.com/auth/gmail.modify` (covers read, send, label changes) plus `openid email`.
 - A5. Access and refresh tokens are both encrypted at rest with AES-256-GCM (random 12-byte IV, 16-byte tag, stored as `v1:<iv>:<tag>:<ciphertext>` text, authenticated with the user's `google_id` and the token kind), key from `ENCRYPTION_KEY`.
 - A6. Default page size is 25, max 100.
-- A7. A once-daily maintenance job renews every account's Gmail watch and, for any account whose `last_synced_at` is older than 24 hours, runs one incremental `history.list` sync (§4.7). Accounts flagged `reauth_required` are skipped.
+- A7. A once-daily job (§4.7) renews the Gmail watch of every account whose watch expires within 24 hours (or was never registered). Accounts flagged `reauth_required` are skipped. A fallback `history.list` sync for accounts with no recent sync is planned for the same job but is not built yet.
 
 **Out of scope for v1:** attachments, drafts, non-Gmail providers (the provider abstraction in BUILD_SEQUENCE unit 1 exists, but only Gmail is implemented), message deletion, search beyond `label` and `unread`.
 
@@ -303,20 +303,21 @@ type PubSubPush = {
 
 Because the acknowledgement precedes processing, a failure while fetching the delta (Gmail 429 or 5xx, revoked token, store error) is logged and **cannot** cause a Pub/Sub retry, and no `GMAIL_*` code is returned. A revoked token additionally sets `reauth_required`. Nothing is lost: `history_id` only advances after a successful sync, so the next notification (or the daily fallback sync, §4.7) covers the same delta.
 
-### 4.7 Daily maintenance job
-`POST /api/cron/maintenance` (outside `/api/v1`; implemented in `api/cron/maintenance.ts`, triggered once per day by a Vercel scheduled job configured in `vercel.json`, which is not client-facing).
+### 4.7 Daily watch renewal job
+`GET /api/cron/renew-watch` (outside `/api/v1`; implemented in `api/cron/renew-watch.ts`, triggered once per day at 06:00 UTC (`0 6 * * *`) by the `crons` entry in `vercel.json`, which is not client-facing). Vercel Cron issues `GET`; `POST` is accepted too so the job can be run by hand.
 
-**Auth:** `Authorization: Bearer <CRON_SECRET>`, compared in constant time. Not the user JWT.
+**Auth:** `Authorization: Bearer <CRON_SECRET>` (Vercel Cron sends it automatically when the `CRON_SECRET` environment variable is set), compared in constant time. Not the user JWT. If `CRON_SECRET` is unset every call is rejected.
 
-**Behavior:** for every account without `reauth_required`: (1) call `users.watch` to renew the watch and store the new `expiration`; the `historyId` in the watch response is ignored, and the stored `history_id` is not overwritten, so no changes are skipped; (2) if `last_synced_at` is older than 24 hours, run one incremental `users.history.list` sync exactly as in §4.6 (including the expired-history 404 fallback to a fresh 50-message sync). A `GMAIL_TOKEN_REVOKED` result for one account sets `reauth_required = true` for it and processing continues with the next account. Any other per-account failure is logged and does not stop the run. The job never fetches message lists or loops more than once per account per run.
+**Behavior:** select accounts without `reauth_required` whose `watch_expiry` is null (the watch was never registered, e.g. it failed at sign-in) or earlier than now + 24 hours. For each, call `users.watch` with `GOOGLE_PUBSUB_TOPIC` and store the new `watch_expiry` from the response's `expiration`. The `historyId` in the watch response is ignored, and the stored `history_id` is not overwritten, so no changes are skipped. Gmail's watch response carries no resource id, so none is stored. A `GMAIL_TOKEN_REVOKED` result for one account sets `reauth_required = true` for it and processing continues with the next account. Any other per-account failure is logged and does not stop the run. Each account is handled once per run, and the job never lists or fetches messages.
+
+The fallback sync for accounts with no recent sync (A7) is **not** part of this job yet; until it is built, an account whose notifications were dropped is caught up by its next notification or its next list call (A2).
 
 **Response `200`:**
 
 ```ts
-type MaintenanceResponse = {
-  accounts: number;       // accounts processed
+type RenewWatchResponse = {
+  accounts: number;       // accounts whose watch was due
   watchRenewed: number;
-  synced: number;         // accounts that ran a fallback sync
   reauthRequired: number; // accounts newly flagged this run
   failed: number;         // other per-account failures
 };
@@ -327,6 +328,7 @@ type MaintenanceResponse = {
 | Code | HTTP | Trigger |
 |---|---|---|
 | `UNAUTHENTICATED` | 401 | Missing or incorrect `CRON_SECRET` |
+| `METHOD_NOT_ALLOWED` | 405 | Method other than `GET` or `POST` |
 | `INTERNAL_ERROR` | 500 | Unhandled failure outside per-account processing |
 
 ## 5. Data model — stored message
@@ -398,4 +400,4 @@ These match `.env.example`; `.env` is local and git-ignored.
 | `JWT_SECRET` | Signs the Bearer JWT and the OAuth `state` JWT (A1) |
 | `ENCRYPTION_KEY` | Encrypts access and refresh tokens at rest (A5); base64 of exactly 32 random bytes (e.g. `openssl rand -base64 32`) |
 | `FRONTEND_URL` | Post-login redirect target (local: `http://localhost:3001`) |
-| `CRON_SECRET` | Bearer secret that authorizes the daily maintenance job (§4.7) |
+| `CRON_SECRET` | Bearer secret that authorizes the daily watch renewal job (§4.7); set it in Vercel so Vercel Cron sends it |

@@ -14,11 +14,12 @@ import { listGmailChanges } from './history';
 import { GmailReader } from './reader';
 import { setGmailReadState } from './read-state';
 import { sendGmailMessage } from './send';
+import { registerWatch } from './watch';
 
 /** The read side of a Gmail account session: list, get, sync cursor and the change feed. */
-export type GmailMailbox = Pick<AccountSession, 'listMessages' | 'getMessage' | 'getSyncCursor' | 'listChanges' | 'sendMessage' | 'setReadState'>;
+export type GmailMailbox = Pick<AccountSession, 'listMessages' | 'getMessage' | 'getSyncCursor' | 'listChanges' | 'sendMessage' | 'setReadState' | 'watchChanges'>;
 
-export function createGmailMailbox(api: GmailApi): GmailMailbox {
+export function createGmailMailbox(api: GmailApi, pubsubTopic = ''): GmailMailbox {
   const reader = new GmailReader(api);
   return {
     listMessages: (query) => reader.listMessages(query),
@@ -27,6 +28,7 @@ export function createGmailMailbox(api: GmailApi): GmailMailbox {
     listChanges: (sinceCursor) => listGmailChanges(api, sinceCursor),
     sendMessage: (input) => sendGmailMessage(api, input),
     setReadState: (ids, read) => setGmailReadState(api, ids, read),
+    watchChanges: () => registerWatch(api, pubsubTopic),
   };
 }
 
@@ -38,6 +40,8 @@ export interface OpenedMailbox extends GmailMailbox {
 export interface MailboxOpenerDeps {
   config: ProviderConfig;
   users: UsersStore;
+  /** GOOGLE_PUBSUB_TOPIC; needed only for watchChanges. */
+  pubsubTopic?: string;
   newClient?: OAuthClientFactory;
 }
 
@@ -60,6 +64,6 @@ export function createMailboxOpener(deps: MailboxOpenerDeps): (user: UserRecord)
       makeTokenPersistenceHook(deps.users, user.googleId),
       deps.newClient ?? defaultOAuthClientFactory,
     );
-    return { ...createGmailMailbox(createGmailApi(session.client)), flushTokenWrites: () => session.flushTokenWrites() };
+    return { ...createGmailMailbox(createGmailApi(session.client), deps.pubsubTopic), flushTokenWrites: () => session.flushTokenWrites() };
   };
 }

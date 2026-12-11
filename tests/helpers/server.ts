@@ -6,6 +6,7 @@ import list from '../../api/v1/messages/index';
 import read from '../../api/v1/messages/[id]/read';
 import send from '../../api/v1/messages/send';
 import webhook from '../../api/webhook/gmail';
+import renewWatch from '../../api/cron/renew-watch';
 
 type Fn = (req: NodeRequestLike, res: NodeResponseLike) => Promise<void>;
 
@@ -23,6 +24,7 @@ const ROUTES: Route[] = [
   { pattern: /^\/api\/v1\/messages\/send$/, params: [], fn: send },
   { pattern: /^\/api\/v1\/messages\/([^/]+)\/read$/, params: ['id'], fn: read },
   { pattern: /^\/webhook\/gmail$/, params: [], fn: webhook },
+  { pattern: /^\/api\/cron\/renew-watch$/, params: [], fn: renewWatch },
 ];
 
 /** An http.Server that serves the real api/ functions the way Vercel would (query, lazy JSON body, res helpers). */
