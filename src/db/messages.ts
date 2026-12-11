@@ -10,6 +10,28 @@ export interface MessagesStore {
   deleteMessages(userId: string, ids: string[]): Promise<void>;
 }
 
+/** Keyset position of the last item of a page: ordered by internal_date desc, then gmail_id desc. */
+export interface ListPosition {
+  internalDate: string;
+  id: string;
+}
+
+export interface ListFilter {
+  /** Rows to return. */
+  limit: number;
+  after?: ListPosition;
+  label?: string;
+  unread?: boolean;
+}
+
+/** Read side of the stored copy; every query filters by user_id (the service role bypasses RLS). */
+export interface MessageReader {
+  listMessages(userId: string, filter: ListFilter): Promise<MessageRow[]>;
+  getMessageRow(userId: string, id: string): Promise<MessageRow | null>;
+  /** Writes the labels plus the read and starred flags derived from them; null when the row does not exist. */
+  updateLabels(userId: string, id: string, labels: string[]): Promise<MessageRow | null>;
+}
+
 export interface MessageRow {
   user_id: string;
   gmail_id: string;
@@ -64,8 +86,55 @@ export function toMessageRow(userId: string, message: ProviderMessage, syncedAt:
 
 const UPSERT_CHUNK = 50;
 
-export function createSupabaseMessagesStore(client: SupabaseClient = getSupabase()): MessagesStore {
+const ROW_COLUMNS =
+  'user_id, gmail_id, thread_id, history_id, from_name, from_address, to_address, cc, bcc, subject, date_header, message_id_header, in_reply_to, body_plain, body_html, snippet, label_ids, is_read, is_starred, internal_date, size_estimate, synced_at';
+
+// Cursor parts reach the query as a PostgREST filter string, so only a strict alphabet is allowed through.
+const SAFE_ID = /^[A-Za-z0-9_-]+$/;
+const SAFE_LABEL = /^[A-Za-z0-9_\-. /]+$/;
+
+export function createSupabaseMessagesStore(client: SupabaseClient = getSupabase()): MessagesStore & MessageReader {
   return {
+    async listMessages(userId, filter) {
+      let query = client.from('messages').select(ROW_COLUMNS).eq('user_id', userId);
+      if (filter.label !== undefined) {
+        if (!SAFE_LABEL.test(filter.label)) return [];
+        query = query.contains('label_ids', [filter.label]);
+      }
+      if (filter.unread === true) query = query.eq('is_read', false);
+      if (filter.unread === false) query = query.eq('is_read', true);
+      if (filter.after) {
+        const { internalDate, id } = filter.after;
+        const iso = new Date(internalDate).toISOString();
+        if (!SAFE_ID.test(id)) throw new Error('invalid list position');
+        query = query.or(`internal_date.lt.${iso},and(internal_date.eq.${iso},gmail_id.lt.${id})`);
+      }
+      const { data, error } = await query
+        .order('internal_date', { ascending: false })
+        .order('gmail_id', { ascending: false })
+        .limit(filter.limit);
+      if (error) throw new Error(`messages.listMessages failed: ${error.message}`);
+      return (data ?? []) as unknown as MessageRow[];
+    },
+
+    async getMessageRow(userId, id) {
+      const { data, error } = await client.from('messages').select(ROW_COLUMNS).eq('user_id', userId).eq('gmail_id', id).maybeSingle();
+      if (error) throw new Error(`messages.getMessageRow failed: ${error.message}`);
+      return (data as unknown as MessageRow | null) ?? null;
+    },
+
+    async updateLabels(userId, id, labels) {
+      const { data, error } = await client
+        .from('messages')
+        .update({ label_ids: labels, is_read: !labels.includes('UNREAD'), is_starred: labels.includes('STARRED') })
+        .eq('user_id', userId)
+        .eq('gmail_id', id)
+        .select(ROW_COLUMNS)
+        .maybeSingle();
+      if (error) throw new Error(`messages.updateLabels failed: ${error.message}`);
+      return (data as unknown as MessageRow | null) ?? null;
+    },
+
     async upsertMessages(userId, messages) {
       let written = 0;
       for (let i = 0; i < messages.length; i += UPSERT_CHUNK) {

@@ -35,7 +35,7 @@ The project is complete when **all** of the following are true.
 ## 3. Conventions
 
 ### 3.1 Authentication
-All client endpoints except the OAuth callback require `Authorization: Bearer <jwt>` (A1). Missing, malformed, expired or badly signed → `UNAUTHENTICATED` (401). Two exceptions in the same spirit as the callback: the OAuth start route (§4.1) cannot require a token because it begins login, and the Pub/Sub webhook (§4.6) is called by Google and uses its own verification token.
+All client endpoints except the OAuth callback require `Authorization: Bearer <jwt>` (A1). Missing, malformed, expired or badly signed → `UNAUTHENTICATED` (401). CORS: the client-facing routes answer `OPTIONS` preflights with `204` and send `Access-Control-Allow-Origin` for the origin of `FRONTEND_URL` (never `*`), allowing the `Authorization` and `Content-Type` headers; the webhook sends no CORS headers. Two exceptions in the same spirit as the callback: the OAuth start route (§4.1) cannot require a token because it begins login, and the Pub/Sub webhook (§4.6) is called by Google and uses its own verification token.
 
 ### 3.2 Error envelope
 Every non-2xx JSON response has this body, and no other shape:
@@ -58,6 +58,7 @@ type ErrorResponse = {
 | `VALIDATION_FAILED` | 400 | Request body/query failed schema validation; `details.fields` lists problems |
 | `CURSOR_INVALID` | 400 | Pagination cursor malformed or from a different filter set |
 | `NOT_FOUND` | 404 | Message does not exist for this user |
+| `METHOD_NOT_ALLOWED` | 405 | The route does not accept this HTTP method; the `Allow` header lists the accepted ones |
 | `OAUTH_STATE_MISMATCH` | 400 | `state` missing, expired, or not a valid signed state issued by the start route |
 | `OAUTH_CODE_INVALID` | 400 | Google rejected the authorization `code` |
 | `OAUTH_SCOPE_DENIED` | 403 | User did not grant `gmail.modify` |

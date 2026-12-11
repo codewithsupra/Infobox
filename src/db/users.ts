@@ -12,6 +12,8 @@ export interface UserRecord {
   historyId: string | null;
   watchExpiry: string | null;
   reauthRequired: boolean;
+  /** ISO 8601 time of the last completed sync; null before the first one. */
+  lastSyncedAt: string | null;
 }
 
 export interface UpsertUserInput {
@@ -48,6 +50,8 @@ export interface UsersStore {
   getUserTokens(googleId: string): Promise<UserRecord | null>;
   /** Finds the account for a mailbox address (case-insensitive); null when none matches. */
   findUserByEmail(email: string): Promise<UserRecord | null>;
+  /** Finds the account by users.id (the JWT subject). */
+  findUserById(id: string): Promise<UserRecord | null>;
   updateUserTokens(googleId: string, update: TokenUpdate): Promise<void>;
   saveWatch(googleId: string, watch: WatchState): Promise<void>;
   /** Records the change cursor (history_id) and last_synced_at after a sync. */
@@ -65,10 +69,11 @@ interface UserRow {
   history_id: string | null;
   watch_expiry: string | null;
   reauth_required: boolean;
+  last_synced_at: string | null;
 }
 
 const COLUMNS =
-  'id, google_id, email, access_token_encrypted, refresh_token_encrypted, token_expiry, history_id, watch_expiry, reauth_required';
+  'id, google_id, email, access_token_encrypted, refresh_token_encrypted, token_expiry, history_id, watch_expiry, reauth_required, last_synced_at';
 
 function toRecord(row: UserRow): UserRecord {
   return {
@@ -81,6 +86,7 @@ function toRecord(row: UserRow): UserRecord {
     historyId: row.history_id,
     watchExpiry: row.watch_expiry,
     reauthRequired: row.reauth_required,
+    lastSyncedAt: row.last_synced_at,
   };
 }
 
@@ -123,6 +129,12 @@ export function createSupabaseUsersStore(client: SupabaseClient = getSupabase())
       if (error) fail('findUserByEmail', error);
       const row = (data as unknown as UserRow[] | null)?.[0];
       return row ? toRecord(row) : null;
+    },
+
+    async findUserById(id) {
+      const { data, error } = await client.from('users').select(COLUMNS).eq('id', id).maybeSingle();
+      if (error) fail('findUserById', error);
+      return data ? toRecord(data as unknown as UserRow) : null;
     },
 
     async updateUserTokens(googleId, update) {

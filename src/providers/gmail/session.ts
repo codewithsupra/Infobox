@@ -12,10 +12,11 @@ import {
 import { decryptToken, tokenAad } from './crypto';
 import { listGmailChanges } from './history';
 import { GmailReader } from './reader';
+import { setGmailReadState } from './read-state';
 import { sendGmailMessage } from './send';
 
 /** The read side of a Gmail account session: list, get, sync cursor and the change feed. */
-export type GmailMailbox = Pick<AccountSession, 'listMessages' | 'getMessage' | 'getSyncCursor' | 'listChanges' | 'sendMessage'>;
+export type GmailMailbox = Pick<AccountSession, 'listMessages' | 'getMessage' | 'getSyncCursor' | 'listChanges' | 'sendMessage' | 'setReadState'>;
 
 export function createGmailMailbox(api: GmailApi): GmailMailbox {
   const reader = new GmailReader(api);
@@ -25,6 +26,7 @@ export function createGmailMailbox(api: GmailApi): GmailMailbox {
     getSyncCursor: () => reader.getSyncCursor(),
     listChanges: (sinceCursor) => listGmailChanges(api, sinceCursor),
     sendMessage: (input) => sendGmailMessage(api, input),
+    setReadState: (ids, read) => setGmailReadState(api, ids, read),
   };
 }
 

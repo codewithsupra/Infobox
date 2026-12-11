@@ -24,6 +24,7 @@ const baseUser: UserRecord = {
   historyId: '100',
   watchExpiry: null,
   reauthRequired: false,
+  lastSyncedAt: null,
 };
 
 function gmailMessage(id: string): GmailMessage {
@@ -73,6 +74,8 @@ function harness(options: { user?: UserRecord | null; pages?: Array<{ history: G
       messages: {
         list: () => Promise.resolve({ data: { messages: [{ id: 'fresh1' }], nextPageToken: null } }),
         send: () => Promise.reject(new Error('unused')),
+        modify: () => Promise.reject(new Error('unused')),
+        batchModify: () => Promise.reject(new Error('unused')),
         get: ({ id }) => {
           messageGets.push(id);
           if (options.missing?.includes(id)) return Promise.reject({ code: 404, message: 'gone' });

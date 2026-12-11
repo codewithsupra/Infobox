@@ -103,6 +103,7 @@ class MemoryUsersStore implements UsersStore {
       historyId: existing?.historyId ?? null,
       watchExpiry: existing?.watchExpiry ?? null,
       reauthRequired: false,
+      lastSyncedAt: null,
     };
     this.rows.set(input.googleId, row);
     return row;
@@ -126,6 +127,11 @@ class MemoryUsersStore implements UsersStore {
     assert.ok(row, 'saveWatch on a missing user');
     this.rows.set(googleId, { ...row, watchExpiry: watch.watchExpiry, historyId: watch.historyId });
   }
+  async findUserById(id: string): Promise<UserRecord | null> {
+    for (const row of this.rows.values()) if (row.id === id) return row;
+    return null;
+  }
+
   async findUserByEmail(email: string): Promise<UserRecord | null> {
     for (const row of this.rows.values()) {
       if (row.email?.toLowerCase() === email.toLowerCase()) return row;
