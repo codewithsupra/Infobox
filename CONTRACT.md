@@ -14,7 +14,7 @@ The VibeMail Engine is a TypeScript backend deployed as Vercel serverless functi
 - A2. The stored copy is synced from Gmail on OAuth callback (initial sync of the most recent 50 messages), on Pub/Sub push notification (§4.6), and on demand via the list endpoint when `synced_at` for the account is older than 60 seconds. All incremental syncs use `historyId`. **No polling:** the Engine never runs a loop or timer that repeatedly asks Gmail for new messages. Gmail is read only on these bounded, event-driven or safety-net paths: OAuth callback, Pub/Sub push, a client's list call (on demand), the webhook's expired-history fallback, and the once-daily maintenance job in §4.7 (watch renewal plus a fallback sync for accounts with no recent sync). Push notifications can be delayed or dropped, which is why the daily fallback exists.
 - A3. The "four core endpoints" are OAuth callback, message list, message send, and mark-as-read. Mark-as-read is specified as both single and batch, and a Pub/Sub webhook receiver, an OAuth start route, and a scheduled maintenance route (§4.7) support them, so this contract defines **eight routes** in total (§4.1–§4.7). BUILD_SEQUENCE unit 6 ("all four endpoints") means the four core endpoints, with mark-as-read counted once.
 - A4. OAuth scope is `https://www.googleapis.com/auth/gmail.modify` (covers read, send, label changes) plus `openid email`.
-- A5. Refresh tokens are encrypted at rest (AES-256-GCM, key from `ENCRYPTION_KEY`).
+- A5. Access and refresh tokens are both encrypted at rest with AES-256-GCM (random 12-byte IV, 16-byte tag, stored as `v1:<iv>:<tag>:<ciphertext>` text, authenticated with the user's `google_id` and the token kind), key from `ENCRYPTION_KEY`.
 - A6. Default page size is 25, max 100.
 - A7. A once-daily maintenance job renews every account's Gmail watch and, for any account whose `last_synced_at` is older than 24 hours, runs one incremental `history.list` sync (§4.7). Accounts flagged `reauth_required` are skipped.
 
@@ -118,7 +118,7 @@ type CallbackQuery = {
 };
 ```
 
-**Behavior:** verify the signed `state` (signature and expiry); exchange `code`; confirm granted scopes include `gmail.modify`; upsert user by Google `sub`; store encrypted refresh token; run initial sync (A2); mint the JWT (A1); register the Gmail watch (§4.6).
+**Behavior:** verify the signed `state` (signature and expiry); exchange `code`; confirm granted scopes include `gmail.modify`; upsert the user on `google_id` (Google's `sub`); store the encrypted access and refresh tokens (a missing refresh token never overwrites a stored one); run initial sync (A2); mint the JWT (A1); register the Gmail watch (§4.6).
 
 **Success:** `302` redirect to `FRONTEND_URL/#token=<jwt>`. No JSON body, no cookie.
 
@@ -274,7 +274,7 @@ If every id is unknown, the response is still `200` with all results `ok: false`
 
 **Prerequisites (one-time, outside the code):** the Pub/Sub topic named by `GOOGLE_PUBSUB_TOPIC` must already exist in the same Google Cloud project as the OAuth client, and `gmail-api-push@system.gserviceaccount.com` must be granted `publish` on it, otherwise `users.watch` fails. The push subscription's endpoint is `/webhook/gmail?token=<GOOGLE_PUBSUB_VERIFICATION_TOKEN>`.
 
-**Setup:** on OAuth callback (§4.2) the Engine calls `users.watch` for the account with topic `GOOGLE_PUBSUB_TOPIC`, and stores the returned `historyId` and `expiration`. `expiration` is a string of epoch milliseconds, converted to `timestamptz` for `watch_expiration`. A watch expiring within 24 hours is also renewed opportunistically on the next sync for that account. (Gmail stops notifying a mailbox whose watch is not renewed at least every 7 days, and recommends renewing daily. Renewal and the fallback sync are handled by the daily job in §4.7.) A successful `watch` call immediately sends one notification to the topic, so the handler must treat a notification with no new changes as a normal no-op.
+**Setup:** on OAuth callback (§4.2) the Engine calls `users.watch` for the account with topic `GOOGLE_PUBSUB_TOPIC`, and stores the returned `historyId` and `expiration`. `expiration` is a string of epoch milliseconds, converted to `timestamptz` for `watch_expiry`. A watch expiring within 24 hours is also renewed opportunistically on the next sync for that account. (Gmail stops notifying a mailbox whose watch is not renewed at least every 7 days, and recommends renewing daily. Renewal and the fallback sync are handled by the daily job in §4.7.) A successful `watch` call immediately sends one notification to the topic, so the handler must treat a notification with no new changes as a normal no-op.
 
 **Request (Pub/Sub push envelope):**
 
@@ -360,7 +360,7 @@ Table `messages`. One row per Gmail message per user. Source paths refer to the 
 
 Required indexes: `UNIQUE (user_id, gmail_id)`; `(user_id, internal_date DESC, gmail_id DESC)` for list paging; partial `(user_id, internal_date DESC) WHERE NOT is_read` for the unread filter; GIN on `label_ids`.
 
-Supporting tables (columns defined by the schema session, constrained by this contract): `users` (`id uuid`, `google_sub text UNIQUE`, `email text`, `created_at`), `gmail_accounts` or equivalent holding `refresh_token_encrypted bytea`, `history_id`, `last_synced_at`, `watch_expiration timestamptz`, `reauth_required boolean` default false (set when Gmail reports the refresh token revoked; cleared when the user completes OAuth again). `watch_expiration` comes from the `watch` response's `expiration` (epoch milliseconds).
+Account state lives on the `users` table (columns defined by the schema session, constrained by this contract): `id uuid` PK, `google_id text` UNIQUE NOT NULL (Google's `sub`; the upsert conflict target), `email text`, `access_token_encrypted text`, `refresh_token_encrypted text` (both `v1:...` ciphertext, never plaintext, and `text` rather than `bytea` to avoid bytea transport quirks through supabase-js), `token_expiry timestamptz`, `history_id text`, `watch_expiry timestamptz`, `reauth_required boolean` NOT NULL default false (set when Gmail reports the refresh token revoked; cleared when the user completes OAuth again), `last_synced_at timestamptz`, `created_at`, `updated_at`. There is no separate accounts table. `watch_expiry` comes from the `watch` response's `expiration` (epoch milliseconds) and `history_id` from its `historyId`; Gmail returns no watch resource id, so none is stored.
 
 API ↔ column mapping: `Message.id` = `gmail_id`; `from` = (`from_name`, `from_email`); `date` = `date_header`; `messageIdHeader` = `message_id_header`; `text`/`html` = `body_text`/`body_html`; `isRead` = `is_read`; timestamps serialized as ISO 8601 UTC.
 
@@ -393,6 +393,6 @@ These match `.env.example`; `.env` is local and git-ignored.
 | `GOOGLE_PUBSUB_VERIFICATION_TOKEN` | Shared secret checked on webhook pushes (§4.6) |
 | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | Database access; the service-role key bypasses row-level security, so every query must filter by `user_id` |
 | `JWT_SECRET` | Signs the Bearer JWT and the OAuth `state` JWT (A1) |
-| `ENCRYPTION_KEY` | Encrypts refresh tokens at rest (A5) |
+| `ENCRYPTION_KEY` | Encrypts access and refresh tokens at rest (A5); base64 of exactly 32 random bytes (e.g. `openssl rand -base64 32`) |
 | `FRONTEND_URL` | Post-login redirect target (local: `http://localhost:3001`) |
 | `CRON_SECRET` | Bearer secret that authorizes the daily maintenance job (§4.7) |
