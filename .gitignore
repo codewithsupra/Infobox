@@ -29,3 +29,5 @@ npm-debug.log*
 .claude/settings.local.json
 .claude/worktrees/
 tests/integration/local-stack/.proxy.pid
+.vercel
+.env*

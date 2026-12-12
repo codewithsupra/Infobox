@@ -1,0 +1,1 @@
+VibeMail Engine API. Routes live under /api and /webhook.
