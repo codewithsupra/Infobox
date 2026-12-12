@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import request from 'supertest';
 import { setAppForTests } from '../../src/app';
+import { ConfigError } from '../../src/config';
 import type { GmailApi } from '../../src/providers/gmail/auth';
 import { ERROR_STATUS, type ErrorCode } from '../../src/http/envelope';
 import { ProviderError } from '../../src/providers/errors';
@@ -275,6 +276,37 @@ describe('4.1 GET /api/v1/auth/google/start', () => {
     const res = await quietly(() => request(server).get('/api/v1/auth/google/start'));
     expectError('4.1', res, 500, 'INTERNAL_ERROR');
     expect(JSON.stringify(res.body)).not.toContain('SECRET-INTERNAL-DETAIL');
+  });
+});
+
+describe('4.1 GET /api/v1/auth/google (alias of /start)', () => {
+  it('302s to Google with a 10-minute signed state, exactly like /start', async () => {
+    const { h } = await setup();
+    const res = await request(server).get('/api/v1/auth/google');
+    expectOk(res, 302);
+    const location = new URL(res.headers.location as string);
+    expect(location.searchParams.get('access_type')).toBe('offline');
+    const payload = jwt.verify(location.searchParams.get('state') as string, h.app.config.jwtSecret, { algorithms: ['HS256'] }) as jwt.JwtPayload;
+    expect(payload.purpose).toBe('oauth_state');
+  });
+
+  it.each(['post', 'put', 'delete', 'patch'] as const)('%s is 405 METHOD_NOT_ALLOWED with Allow: GET', async (method) => {
+    await setup();
+    const res = await request(server)[method]('/api/v1/auth/google');
+    expectError('4.1', res, 405, 'METHOD_NOT_ALLOWED');
+    expect(res.headers.allow).toBe('GET');
+  });
+
+  it('a configuration failure is CONFIG_ERROR (500) and names no setting', async () => {
+    const { h } = await setup();
+    h.app.oauth.authorizationUrl = () => {
+      throw new ConfigError('missing environment variables: GOOGLE_CLIENT_ID');
+    };
+    for (const path of ['/api/v1/auth/google', '/api/v1/auth/google/start']) {
+      const res = await quietly(() => request(server).get(path));
+      expectError('4.1', res, 500, 'CONFIG_ERROR');
+      expect(JSON.stringify(res.body)).not.toContain('GOOGLE_CLIENT_ID');
+    }
   });
 });
 

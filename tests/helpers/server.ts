@@ -2,6 +2,7 @@ import http from 'node:http';
 import type { NodeRequestLike, NodeResponseLike } from '../../src/http/adapter';
 import callback from '../../api/v1/auth/google/callback';
 import start from '../../api/v1/auth/google/start';
+import googleIndex from '../../api/v1/auth/google/index';
 import list from '../../api/v1/messages/index';
 import read from '../../api/v1/messages/[id]/read';
 import send from '../../api/v1/messages/send';
@@ -20,6 +21,7 @@ interface Route {
 // Mirrors Vercel's file-system routing for api/ plus the vercel.json rewrite for /webhook/gmail.
 const ROUTES: Route[] = [
   { pattern: /^\/api\/v1\/auth\/google\/start$/, params: [], fn: start },
+  { pattern: /^\/api\/v1\/auth\/google$/, params: [], fn: googleIndex },
   { pattern: /^\/api\/v1\/auth\/google\/callback$/, params: [], fn: callback },
   { pattern: /^\/api\/v1\/messages$/, params: [], fn: list },
   { pattern: /^\/api\/v1\/messages\/send$/, params: [], fn: send },

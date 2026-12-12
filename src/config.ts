@@ -20,11 +20,19 @@ const REQUIRED = [
   'FRONTEND_URL',
 ] as const;
 
+/** The server is missing or has invalid configuration. The API reports it as CONFIG_ERROR without naming the setting. */
+export class ConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ConfigError';
+  }
+}
+
 /** Reads the settings from the environment (CONTRACT.md §7); names every missing variable, never prints values. */
 export function loadConfig(env: Record<string, string | undefined> = process.env): AppConfig {
   const missing = REQUIRED.filter((name) => !env[name]);
   if (missing.length > 0) {
-    throw new Error(`missing environment variables: ${missing.join(', ')}`);
+    throw new ConfigError(`missing environment variables: ${missing.join(', ')}`);
   }
   return {
     jwtSecret: env.JWT_SECRET as string,

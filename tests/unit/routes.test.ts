@@ -427,13 +427,32 @@ describe('POST /webhook/gmail', () => {
 });
 
 describe('unhandled failures', () => {
-  it('return INTERNAL_ERROR without leaking internals (here: missing configuration)', async () => {
+  it('missing configuration is CONFIG_ERROR, without naming the missing settings', async () => {
     setAppForTests(undefined);
     const saved = { ...process.env };
     for (const name of ['JWT_SECRET', 'GOOGLE_CLIENT_ID']) delete process.env[name];
     const res = await request(server).get('/api/v1/auth/google/start');
     process.env = saved;
-    expectEnvelope(res, 500, 'INTERNAL_ERROR');
+    expectEnvelope(res, 500, 'CONFIG_ERROR');
     expect(JSON.stringify(res.body)).not.toMatch(/JWT_SECRET|GOOGLE_CLIENT_ID/);
+  });
+});
+
+describe('configuration errors', () => {
+  it('loadConfig throws a ConfigError naming the missing variables, and the API reports CONFIG_ERROR without them', () => {
+    const { loadConfig, ConfigError } = jest.requireActual('../../src/config') as typeof import('../../src/config');
+    const { toApiError } = jest.requireActual('../../src/http/envelope') as typeof import('../../src/http/envelope');
+    let caught: unknown;
+    try {
+      loadConfig({});
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(ConfigError);
+    expect((caught as Error).message).toContain('JWT_SECRET');
+    const api = toApiError(caught, () => undefined);
+    expect(api.status).toBe(500);
+    expect(api.code).toBe('CONFIG_ERROR');
+    expect(api.message).not.toContain('JWT_SECRET');
   });
 });

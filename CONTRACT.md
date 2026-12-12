@@ -67,6 +67,7 @@ type ErrorResponse = {
 | `GMAIL_TOKEN_REVOKED` | 401 | Refresh token invalid or revoked; client must restart OAuth |
 | `GMAIL_RATE_LIMITED` | 429 | Gmail returned 429/403 rate-limit; `details.retryAfterSeconds` set when known |
 | `GMAIL_UPSTREAM_ERROR` | 502 | Gmail returned 5xx or an unexpected error |
+| `CONFIG_ERROR` | 500 | The server is missing or has invalid configuration (an unset environment variable, a malformed `ENCRYPTION_KEY`). The message never names the setting; the detail is logged |
 | `INTERNAL_ERROR` | 500 | Unhandled failure (no internals leaked) |
 
 ### 3.4 Formats
@@ -102,7 +103,7 @@ type Message = {
 ## 4. Endpoint contracts
 
 ### 4.1 OAuth start (supporting route)
-`GET /api/v1/auth/google/start` — 302-redirects to Google's consent URL, with `state` set to a short-lived (10 minute) JWT signed with `JWT_SECRET`, and with `access_type=offline`, `prompt=consent`, scope per A4. No typed errors beyond `INTERNAL_ERROR`. (Included because the callback's `state` check depends on it.)
+`GET /api/v1/auth/google/start` — 302-redirects to Google's consent URL, with `state` set to a short-lived (10 minute) JWT signed with `JWT_SECRET`, and with `access_type=offline`, `prompt=consent`, scope per A4. `GET /api/v1/auth/google` is an alias with identical behavior. Non-GET requests get `METHOD_NOT_ALLOWED`; a configuration failure gets `CONFIG_ERROR` (500); no other typed errors beyond `INTERNAL_ERROR`. (Included because the callback's `state` check depends on it.)
 
 ### 4.2 OAuth callback
 `GET /api/v1/auth/google/callback`

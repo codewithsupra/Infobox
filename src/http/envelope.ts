@@ -1,3 +1,4 @@
+import { ConfigError } from '../config';
 import { ProviderError, SENT_BUT_UNREADABLE } from '../providers/errors';
 import { NoRefreshTokenError } from '../providers/gmail/auth';
 import { SendValidationError } from '../send';
@@ -17,6 +18,7 @@ export const ERROR_STATUS = {
   GMAIL_TOKEN_REVOKED: 401,
   GMAIL_RATE_LIMITED: 429,
   GMAIL_UPSTREAM_ERROR: 502,
+  CONFIG_ERROR: 500,
   INTERNAL_ERROR: 500,
 } as const;
 
@@ -47,6 +49,10 @@ export class ApiError extends Error {
 /** Converts anything thrown into an ApiError. Unknown failures become INTERNAL_ERROR with no internals leaked. */
 export function toApiError(err: unknown, log: (message: string, detail?: unknown) => void = console.error): ApiError {
   if (err instanceof ApiError) return err;
+  if (err instanceof ConfigError) {
+    log('server configuration error', err.message);
+    return new ApiError('CONFIG_ERROR', 'The server is misconfigured. Contact the administrator.');
+  }
   if (err instanceof SendValidationError) {
     return new ApiError('VALIDATION_FAILED', 'The request failed validation.', { fields: err.details });
   }
