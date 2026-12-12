@@ -1152,6 +1152,107 @@ describe('4.7 GET /api/cron/renew-watch', () => {
   });
 });
 
+// ---------------------------------------------------------------- 4.5.3 mark as unread
+
+describe('4.5.3 POST /api/v1/messages/:id/unread and /api/v1/messages/unread', () => {
+  it('single: adds UNREAD in Gmail and in the live row, is idempotent, and read then unread round-trips', async () => {
+    const { user, h } = await setup();
+    const stub = makeGmailStub();
+    useGmail(h, stub);
+    await seedWithStub(h, stub, user.id, 'u-1', ['INBOX']);
+    const auth = bearerFor(user.id);
+
+    const first = await request(server).post('/api/v1/messages/u-1/unread').set('Authorization', auth);
+    expectOk(first, 200);
+    expect((first.body as { message: Record<string, unknown> }).message).toMatchObject({ id: 'u-1', isRead: false });
+    expect(stub.labels.get('u-1')).toContain('UNREAD');
+    expect(await storedRow(user.id, 'u-1')).toMatchObject({ is_read: false });
+    expect((await storedRow(user.id, 'u-1'))?.label_ids).toContain('UNREAD');
+
+    expectOk(await request(server).post('/api/v1/messages/u-1/unread').set('Authorization', auth), 200); // idempotent
+    expect(stub.labels.get('u-1')?.filter((l) => l === 'UNREAD')).toHaveLength(1);
+
+    expectOk(await request(server).post('/api/v1/messages/u-1/read').set('Authorization', auth), 200);
+    expect(await storedRow(user.id, 'u-1')).toMatchObject({ is_read: true });
+    expectOk(await request(server).post('/api/v1/messages/u-1/unread').set('Authorization', auth), 200);
+    expect(await storedRow(user.id, 'u-1')).toMatchObject({ is_read: false });
+  });
+
+  it('single: unknown, another user’s, or Gmail-deleted ids are NOT_FOUND (404)', async () => {
+    const alice = await setup();
+    const stub = makeGmailStub();
+    useGmail(alice.h, stub);
+    const bob = await insertUser();
+    await seedWithStub(alice.h, stub, bob.id, 'bobs-u', ['INBOX']);
+    await seed(alice.h, alice.user.id, [{ id: 'gone-u', labels: ['INBOX'] }]);
+    const auth = bearerFor(alice.user.id);
+    expectError('4.5.3', await request(server).post('/api/v1/messages/nope/unread').set('Authorization', auth), 404, 'NOT_FOUND');
+    expectError('4.5.3', await request(server).post('/api/v1/messages/bobs-u/unread').set('Authorization', auth), 404, 'NOT_FOUND');
+    expectError('4.5.3', await request(server).post('/api/v1/messages/gone-u/unread').set('Authorization', auth), 404, 'NOT_FOUND');
+    expect(stub.labels.get('bobs-u')).toEqual(['INBOX']);
+  });
+
+  it('single: auth, method and Gmail failures use the contract envelope', async () => {
+    const { user, h } = await setup();
+    const stub = makeGmailStub();
+    useGmail(h, stub);
+    await seedWithStub(h, stub, user.id, 'u-err', ['INBOX']);
+    expectError('4.5.3', await request(server).post('/api/v1/messages/u-err/unread'), 401, 'UNAUTHENTICATED');
+    const get = await request(server).get('/api/v1/messages/u-err/unread');
+    expectError('4.5.3', get, 405, 'METHOD_NOT_ALLOWED');
+    expect(get.headers.allow).toBe('POST');
+    stub.fail.modify = httpError(429);
+    expectError('4.5.3', await quietly(() => request(server).post('/api/v1/messages/u-err/unread').set('Authorization', bearerFor(user.id))), 429, 'GMAIL_RATE_LIMITED');
+    stub.fail.modify = httpError(500);
+    expectError('4.5.3', await quietly(() => request(server).post('/api/v1/messages/u-err/unread').set('Authorization', bearerFor(user.id))), 502, 'GMAIL_UPSTREAM_ERROR');
+    expect((await storedRow(user.id, 'u-err'))?.is_read).toBe(true);
+    // Last: a revoked token flags the account for re-authentication, which then applies to every later request.
+    stub.fail.modify = revokedError();
+    expectError('4.5.3', await quietly(() => request(server).post('/api/v1/messages/u-err/unread').set('Authorization', bearerFor(user.id))), 401, 'GMAIL_TOKEN_REVOKED');
+  });
+
+  it('batch: marks the known ids unread, reports unknown and Gmail-deleted ids per id (200)', async () => {
+    const { user, h } = await setup();
+    const stub = makeGmailStub();
+    useGmail(h, stub);
+    await seedWithStub(h, stub, user.id, 'bu-a', ['INBOX']);
+    await seedWithStub(h, stub, user.id, 'bu-b', ['INBOX']);
+    await seedWithStub(h, stub, user.id, 'bu-gone', ['INBOX']);
+    stub.labels.delete('bu-gone');
+    const res = await request(server).post('/api/v1/messages/unread').set('Authorization', bearerFor(user.id)).send({ ids: ['bu-a', 'bu-gone', 'nope', 'bu-b'] });
+    expectOk(res, 200);
+    const results = (res.body as { results: Array<{ id: string; ok: boolean; error?: { code: string } }> }).results;
+    expect(results.map((r) => [r.id, r.ok, r.error?.code])).toEqual([
+      ['bu-a', true, undefined],
+      ['bu-gone', false, 'NOT_FOUND'],
+      ['nope', false, 'NOT_FOUND'],
+      ['bu-b', true, undefined],
+    ]);
+    expect(await storedRow(user.id, 'bu-a')).toMatchObject({ is_read: false });
+    expect(await storedRow(user.id, 'bu-b')).toMatchObject({ is_read: false });
+    expect(stub.labels.get('bu-a')).toContain('UNREAD');
+  });
+
+  it('batch: validation, auth, method and Gmail failures use the contract envelope', async () => {
+    const { user, h } = await setup();
+    const stub = makeGmailStub();
+    useGmail(h, stub);
+    await seedWithStub(h, stub, user.id, 'bv-1', ['INBOX']);
+    await seedWithStub(h, stub, user.id, 'bv-2', ['INBOX']);
+    const auth = bearerFor(user.id);
+    for (const ids of [[], ['a', 'a'], [1], Array.from({ length: 101 }, (_, i) => `id-${i}`)]) {
+      const res = await request(server).post('/api/v1/messages/unread').set('Authorization', auth).send({ ids });
+      expectError('4.5.3', res, 400, 'VALIDATION_FAILED');
+      expect(fieldsOf(res)).toHaveProperty('ids');
+    }
+    expectError('4.5.3', await request(server).post('/api/v1/messages/unread').send({ ids: ['x'] }), 401, 'UNAUTHENTICATED');
+    expectError('4.5.3', await request(server).get('/api/v1/messages/unread'), 405, 'METHOD_NOT_ALLOWED');
+    stub.fail.batchModify = httpError(500);
+    expectError('4.5.3', await quietly(() => request(server).post('/api/v1/messages/unread').set('Authorization', auth).send({ ids: ['bv-1', 'bv-2'] })), 502, 'GMAIL_UPSTREAM_ERROR');
+    expect((await storedRow(user.id, 'bv-1'))?.is_read).toBe(true);
+  });
+});
+
 // ---------------------------------------------------------------- CORS and method handling
 
 describe('CORS preflight and method handling', () => {

@@ -155,8 +155,9 @@ export function sendHandler(getApp: () => App): Handler {
 
 // ---------------------------------------------------------------- mark as read
 
-/** POST /api/v1/messages/:id/read */
-export function readHandler(getApp: () => App): Handler {
+/** POST /api/v1/messages/:id/read (read = true) and /unread (read = false). */
+function setReadStateHandler(read: boolean): (getApp: () => App) => Handler {
+  return (getApp) => {
   return withAuth(
     () => getApp().config.jwtSecret,
     async (req, { userId }) => {
@@ -168,7 +169,7 @@ export function readHandler(getApp: () => App): Handler {
       const stored = await app.messages.getMessageRow(user.id, id);
       if (!stored) throw new ApiError('NOT_FOUND', 'No message with this id was found.');
 
-      const [result] = await withMailbox(app, user, (mailbox) => mailbox.setReadState([id], true));
+      const [result] = await withMailbox(app, user, (mailbox) => mailbox.setReadState([id], read));
       if (!result) throw new ProviderError('upstream', 'Gmail returned no result for the message');
       const updated = await app.messages.updateLabels(user.id, id, result.labels);
       if (!updated) throw new ApiError('NOT_FOUND', 'No message with this id was found.');
@@ -176,7 +177,11 @@ export function readHandler(getApp: () => App): Handler {
     },
     () => getApp().now(),
   );
+  };
 }
+
+export const readHandler = setReadStateHandler(true);
+export const unreadHandler = setReadStateHandler(false);
 
 // ---------------------------------------------------------------- batch mark as read
 
@@ -184,8 +189,9 @@ const MAX_BATCH = 100;
 
 type BatchResult = { id: string; ok: true } | { id: string; ok: false; error: { code: 'NOT_FOUND'; message: string } };
 
-/** POST /api/v1/messages/read: ids 1..100, unique strings. Unknown ids are reported per id, not failed globally. */
-export function batchReadHandler(getApp: () => App): Handler {
+/** POST /api/v1/messages/read and /unread: ids 1..100, unique strings. Unknown ids are reported per id, not failed globally. */
+function batchSetReadStateHandler(read: boolean): (getApp: () => App) => Handler {
+  return (getApp) => {
   return withAuth(
     () => getApp().config.jwtSecret,
     async (req, { userId }) => {
@@ -212,7 +218,7 @@ export function batchReadHandler(getApp: () => App): Handler {
       if (known.length > 0) {
         const states = await withMailbox(app, user, async (mailbox) => {
           try {
-            return await mailbox.setReadState(known, true);
+            return await mailbox.setReadState(known, read);
           } catch (err) {
             // Gmail 404s the whole call when a stored message has since been deleted there. Retry one id at a time
             // (the change is idempotent) so only the missing ids are reported not found.
@@ -220,7 +226,7 @@ export function batchReadHandler(getApp: () => App): Handler {
             const each = [];
             for (const id of known) {
               try {
-                each.push(...(await mailbox.setReadState([id], true)));
+                each.push(...(await mailbox.setReadState([id], read)));
               } catch (one) {
                 if (!(one instanceof ProviderError && one.kind === 'not_found')) throw one;
               }
@@ -239,4 +245,8 @@ export function batchReadHandler(getApp: () => App): Handler {
     },
     () => getApp().now(),
   );
+  };
 }
+
+export const batchReadHandler = batchSetReadStateHandler(true);
+export const batchUnreadHandler = batchSetReadStateHandler(false);

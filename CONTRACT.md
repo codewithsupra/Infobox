@@ -269,6 +269,12 @@ type BatchReadResponse = {
 
 If every id is unknown, or gone from Gmail, the response is still `200` with all results `ok: false`. The stored row of an id that Gmail no longer has is left untouched (the Engine does not delete on a read-state request).
 
+#### 4.5.3 Mark as unread
+The inverse of 4.5.1 and 4.5.2, with identical requests, responses and errors:
+
+- `POST /api/v1/messages/:id/unread` — no body. `users.messages.modify` with `addLabelIds: ["UNREAD"]`; update stored `label_ids` and `is_read`. Response `200 { message: Message }`. Idempotent.
+- `POST /api/v1/messages/unread` — body `{ ids: string[] }` (1..100 unique ids); `users.messages.batchModify` with `addLabelIds: ["UNREAD"]`. Response `200 { results: [...] }` exactly as 4.5.2, including per-id `NOT_FOUND` for ids that are unknown or gone from Gmail.
+
 ### 4.6 Pub/Sub webhook receiver
 `POST /webhook/gmail` (outside `/api/v1`; implemented in `api/webhook/gmail.ts` with a `vercel.json` rewrite from `/webhook/gmail`)
 
