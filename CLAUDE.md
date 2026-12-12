@@ -51,7 +51,7 @@ Gmail is the only provider implemented, but it sits behind a provider interface 
 ## Never do
 
 - Never use `any` as a TypeScript type.
-- Never poll the Gmail API for new messages. Use Pub/Sub push webhooks. The only scheduled Gmail calls allowed are the once-daily watch renewal job in CONTRACT.md §4.7 (a fallback sync for accounts with no recent sync is planned for it), because Pub/Sub notifications can be delayed or dropped.
+- Never poll the Gmail API for new messages. Use Pub/Sub push webhooks. The only scheduled Gmail calls allowed are the once-daily job in CONTRACT.md §4.7 (watch renewal plus the fallback sync for accounts with no sync in 24 hours), because Pub/Sub notifications can be delayed or dropped.
 - Never store OAuth tokens in plaintext.
 - Never make Gmail API calls without the `googleapis` OAuth2 client, which handles token refresh automatically.
 - Never write to `src/db/` from the schema session.

@@ -131,6 +131,9 @@ class MemoryUsersStore implements UsersStore {
     throw new Error('not used');
   }
 
+  async listUsersNeedingSync(): Promise<UserRecord[]> {
+    return [];
+  }
   async listUsersNeedingWatchRenewal(): Promise<UserRecord[]> {
     throw new Error('not used');
   }

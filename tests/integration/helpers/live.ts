@@ -128,6 +128,10 @@ export function makeLiveApp(identity: { googleId: string; email: string } = newI
 
   const scopedUsers: typeof users = {
     ...users,
+    listUsersNeedingSync: async (before) =>
+      (await users.listUsersNeedingSync(before)).filter(
+        (u) => u.googleId.startsWith(`itest-${RUN_ID}-`) && (cronScope.value === null || cronScope.value.includes(u.googleId)),
+      ),
     listUsersNeedingWatchRenewal: async (before) =>
       (await users.listUsersNeedingWatchRenewal(before)).filter(
         (u) => u.googleId.startsWith(`itest-${RUN_ID}-`) && (cronScope.value === null || cronScope.value.includes(u.googleId)),

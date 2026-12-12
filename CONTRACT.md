@@ -11,12 +11,12 @@ The VibeMail Engine is a TypeScript backend deployed as Vercel serverless functi
 **Assumptions (not confirmed by the owner; change here first if wrong):**
 
 - A1. After the OAuth callback the client authenticates with a JWT Bearer token (`Authorization: Bearer <jwt>`): HS256, signed with `JWT_SECRET`, claims `sub` (user id), `iat`, `exp` (7 days). Gmail tokens never leave the server. The callback hands the JWT to the frontend in the URL fragment of the redirect (`FRONTEND_URL/#token=<jwt>`), never in the query string. (Supersedes the earlier cookie-session assumption.)
-- A2. The stored copy is synced from Gmail on OAuth callback (initial sync of the most recent 50 messages), on Pub/Sub push notification (§4.6), and on demand via the list endpoint when `synced_at` for the account is older than 60 seconds. All incremental syncs use `historyId`. **No polling:** the Engine never runs a loop or timer that repeatedly asks Gmail for new messages. Gmail is read only on these bounded, event-driven or safety-net paths: OAuth callback, Pub/Sub push, a client's list call (on demand), the webhook's expired-history fallback, and the once-daily job in §4.7 (watch renewal; a fallback sync for accounts with no recent sync is planned). Push notifications can be delayed or dropped, which is why the daily fallback is planned.
+- A2. The stored copy is synced from Gmail on OAuth callback (initial sync of the most recent 50 messages), on Pub/Sub push notification (§4.6), and on demand via the list endpoint when `synced_at` for the account is older than 60 seconds. All incremental syncs use `historyId`. **No polling:** the Engine never runs a loop or timer that repeatedly asks Gmail for new messages. Gmail is read only on these bounded, event-driven or safety-net paths: OAuth callback, Pub/Sub push, a client's list call (on demand), the webhook's expired-history fallback, and the once-daily job in §4.7 (watch renewal, plus the fallback sync for accounts with no sync in the last 24 hours). Push notifications can be delayed or dropped, which is why the daily fallback exists.
 - A3. The "four core endpoints" are OAuth callback, message list, message send, and mark-as-read. Mark-as-read is specified as both single and batch, and a Pub/Sub webhook receiver, an OAuth start route, and a scheduled watch renewal route (§4.7) support them, so this contract defines **eight routes** in total (§4.1–§4.7). BUILD_SEQUENCE unit 6 ("all four endpoints") means the four core endpoints, with mark-as-read counted once.
 - A4. OAuth scope is `https://www.googleapis.com/auth/gmail.modify` (covers read, send, label changes) plus `openid email`.
 - A5. Access and refresh tokens are both encrypted at rest with AES-256-GCM (random 12-byte IV, 16-byte tag, stored as `v1:<iv>:<tag>:<ciphertext>` text, authenticated with the user's `google_id` and the token kind), key from `ENCRYPTION_KEY`.
 - A6. Default page size is 25, max 100.
-- A7. A once-daily job (§4.7) renews the Gmail watch of every account whose watch expires within 24 hours (or was never registered). Accounts flagged `reauth_required` are skipped. A fallback `history.list` sync for accounts with no recent sync is planned for the same job but is not built yet.
+- A7. A once-daily job (§4.7) renews the Gmail watch of every account whose watch expires within 24 hours (or was never registered). Accounts flagged `reauth_required` are skipped. The same job also catches up every account with no sync in the last 24 hours with a `history.list` fallback sync (§4.7).
 
 **Out of scope for v1:** attachments, drafts, non-Gmail providers (the provider abstraction in BUILD_SEQUENCE unit 1 exists, but only Gmail is implemented), message deletion, search beyond `label` and `unread`.
 
@@ -315,9 +315,9 @@ Because the acknowledgement precedes processing, a failure while fetching the de
 
 **Auth:** `Authorization: Bearer <CRON_SECRET>` (Vercel Cron sends it automatically when the `CRON_SECRET` environment variable is set), compared in constant time. Not the user JWT. If `CRON_SECRET` is unset every call is rejected.
 
-**Behavior:** select accounts without `reauth_required` whose `watch_expiry` is null (the watch was never registered, e.g. it failed at sign-in) or earlier than now + 24 hours. For each, call `users.watch` with `GOOGLE_PUBSUB_TOPIC` and store the new `watch_expiry` from the response's `expiration`. The `historyId` in the watch response is ignored, and the stored `history_id` is not overwritten, so no changes are skipped. Gmail's watch response carries no resource id, so none is stored. A `GMAIL_TOKEN_REVOKED` result for one account sets `reauth_required = true` for it and processing continues with the next account. Any other per-account failure is logged and does not stop the run. Each account is handled once per run, and the job never lists or fetches messages.
+**Behavior:** select accounts without `reauth_required` whose `watch_expiry` is null (the watch was never registered, e.g. it failed at sign-in) or earlier than now + 24 hours. For each, call `users.watch` with `GOOGLE_PUBSUB_TOPIC` and store the new `watch_expiry` from the response's `expiration`. The `historyId` in the watch response is ignored, and the stored `history_id` is not overwritten, so no changes are skipped. Gmail's watch response carries no resource id, so none is stored. A `GMAIL_TOKEN_REVOKED` result for one account sets `reauth_required = true` for it and processing continues with the next account. Any other per-account failure is logged and does not stop the run. Each account is handled once per run, and the watch pass never lists or fetches messages.
 
-The fallback sync for accounts with no recent sync (A7) is **not** part of this job yet; until it is built, an account whose notifications were dropped is caught up by its next notification or its next list call (A2).
+**Fallback sync (A7):** after the watch pass, select accounts without `reauth_required` whose `last_synced_at` is null or older than 24 hours. For each, apply the `history.list` delta since its stored `history_id` (the same incremental sync as §4.6: upsert new and changed messages, delete removed ones, never move the cursor backwards, update `last_synced_at`). An account with no `history_id` gets the 50-message initial sync, and an expired history cursor falls back to a fresh 50-message sync. This is one bounded `history.list` per stale account per day, never a loop. A `GMAIL_TOKEN_REVOKED` result sets `reauth_required = true` and counts toward `reauthRequired`; any other per-account failure is logged and counted in `staleFailed`; neither stops the run.
 
 **Response `200`:**
 
@@ -325,8 +325,11 @@ The fallback sync for accounts with no recent sync (A7) is **not** part of this 
 type RenewWatchResponse = {
   accounts: number;       // accounts whose watch was due
   watchRenewed: number;
-  reauthRequired: number; // accounts newly flagged this run
+  reauthRequired: number; // accounts newly flagged this run (watch pass and fallback sync together)
   failed: number;         // other per-account failures
+  staleAccounts: number;  // accounts with no sync in the last 24 hours (A7)
+  staleSynced: number;    // of those, caught up successfully
+  staleFailed: number;    // of those, failed for a reason other than a revoked token
 };
 ```
 

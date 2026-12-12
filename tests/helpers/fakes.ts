@@ -69,6 +69,9 @@ export class FakeUsers implements UsersStore {
   async listUsersNeedingWatchRenewal(before: string): Promise<UserRecord[]> {
     return [...this.rows.values()].filter((u) => !u.reauthRequired && (u.watchExpiry === null || u.watchExpiry < before));
   }
+  async listUsersNeedingSync(before: string): Promise<UserRecord[]> {
+    return [...this.rows.values()].filter((u) => !u.reauthRequired && (u.lastSyncedAt === null || u.lastSyncedAt < before));
+  }
   getUserTokens = async (googleId: string): Promise<UserRecord | null> => [...this.rows.values()].find((u) => u.googleId === googleId) ?? null;
   findUserByEmail = async (email: string): Promise<UserRecord | null> => [...this.rows.values()].find((u) => u.email === email) ?? null;
   findUserById = async (id: string): Promise<UserRecord | null> => this.rows.get(id) ?? null;

@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { App } from '../app';
 import { renewWatches } from '../cron/renewWatch';
+import { syncStaleAccounts } from '../cron/staleSync';
 import { ApiError } from '../http/envelope';
 import type { Handler } from '../http/types';
 
@@ -18,7 +19,8 @@ export function verifyCronSecret(header: string | string[] | undefined, secret: 
 
 /**
  * GET /api/cron/renew-watch: invoked daily by Vercel Cron, which sends `Authorization: Bearer $CRON_SECRET`.
- * Renews the Gmail watch for accounts whose watch expires within 24 hours.
+ * Renews the Gmail watch for accounts whose watch expires within 24 hours, then catches up accounts with no sync in
+ * the last 24 hours (A7).
  */
 export function renewWatchHandler(getApp: () => App): Handler {
   return async (req) => {
@@ -26,7 +28,17 @@ export function renewWatchHandler(getApp: () => App): Handler {
     if (!verifyCronSecret(req.headers.authorization, app.config.cronSecret)) {
       throw new ApiError('UNAUTHENTICATED', 'A valid cron secret is required.');
     }
-    const summary = await renewWatches({ users: app.users, openMailbox: (user) => app.openMailbox(user), now: app.now, log: app.log });
-    return { status: 200, body: summary };
+    const openMailbox = (user: Parameters<typeof app.openMailbox>[0]) => app.openMailbox(user);
+    // Watches first, so an account found revoked there is already excluded from the stale-sync pass.
+    const watches = await renewWatches({ users: app.users, openMailbox, now: app.now, log: app.log });
+    const stale = await syncStaleAccounts({ users: app.users, messages: app.messages, openMailbox, now: app.now, log: app.log });
+    const body = {
+      ...watches,
+      reauthRequired: watches.reauthRequired + stale.reauthRequired,
+      staleAccounts: stale.staleAccounts,
+      staleSynced: stale.staleSynced,
+      staleFailed: stale.staleFailed,
+    };
+    return { status: 200, body };
   };
 }

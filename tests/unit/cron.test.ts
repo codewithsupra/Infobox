@@ -136,7 +136,7 @@ describe('GET /api/cron/renew-watch', () => {
     h.users.rows.set(u.id, u);
     const res = await call('Bearer cron-secret');
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ accounts: 1, watchRenewed: 1, reauthRequired: 0, failed: 0 });
+    expect(res.body).toEqual({ accounts: 1, watchRenewed: 1, reauthRequired: 0, failed: 0, staleAccounts: 1, staleSynced: 1, staleFailed: 0 });
     expect((await call('Bearer cron-secret', 'post')).status).toBe(200);
     expect((await request(server).delete('/api/cron/renew-watch').set('Authorization', 'Bearer cron-secret')).status).toBe(405);
   });

@@ -13,7 +13,7 @@ import { ERROR_STATUS, type ErrorCode } from '../../src/http/envelope';
 import { ProviderError } from '../../src/providers/errors';
 import { createGmailMailbox } from '../../src/providers/gmail/session';
 import { signOAuthState, signSessionToken } from '../../src/middleware/auth';
-import { providerMessage } from '../helpers/fakes';
+import { makeMailbox, providerMessage } from '../helpers/fakes';
 import { createTestServer } from '../helpers/server';
 import {
   bearerFor,
@@ -1083,7 +1083,7 @@ describe('4.7 GET /api/cron/renew-watch', () => {
     const res = await request(server).get(CRON_PATH).set('Authorization', CRON);
     expectOk(res, 200);
     const body = res.body as { accounts: number; watchRenewed: number; reauthRequired: number; failed: number };
-    expect(Object.keys(body).sort()).toEqual(['accounts', 'failed', 'reauthRequired', 'watchRenewed']);
+    expect(Object.keys(body).sort()).toEqual(['accounts', 'failed', 'reauthRequired', 'staleAccounts', 'staleFailed', 'staleSynced', 'watchRenewed']);
     expect(body.accounts).toBe(2);
     expect(body.watchRenewed + body.reauthRequired + body.failed).toBe(body.accounts);
 
@@ -1118,10 +1118,78 @@ describe('4.7 GET /api/cron/renew-watch', () => {
     const res = await quietly(() => request(server).get(CRON_PATH).set('Authorization', CRON));
     expectOk(res, 200);
     const body = res.body as { reauthRequired: number; failed: number; watchRenewed: number };
-    expect(body).toEqual({ accounts: 3, watchRenewed: 1, reauthRequired: 1, failed: 1 });
+    expect(body).toMatchObject({ accounts: 3, watchRenewed: 1, reauthRequired: 1, failed: 1, staleAccounts: 0 });
     expect((await userRow(revoked.googleId)).reauth_required).toBe(true);
     expect((await userRow(broken.googleId)).reauth_required).toBe(false);
     expect(Date.parse((await userRow(healthy.googleId)).watch_expiry as string)).toBe(Date.parse(h.mailbox.watchExpiresAt));
+  });
+
+  it('A7 fallback: catches up accounts with no sync in 24 hours from their stored history_id and leaves recent and flagged ones alone', async () => {
+    const { h } = await setup();
+    const hoursAgo = (n: number): string => new Date(Date.now() - n * 3600_000).toISOString();
+    const stale = await insertUser({ historyId: '100', lastSyncedAt: hoursAgo(30), watchExpiry: seconds(3 * 86400_000) });
+    const never = await insertUser({ historyId: '200', lastSyncedAt: null, watchExpiry: seconds(3 * 86400_000) });
+    const fresh = await insertUser({ historyId: '300', lastSyncedAt: hoursAgo(2), watchExpiry: seconds(3 * 86400_000) });
+    const flagged = await insertUser({ historyId: '400', lastSyncedAt: hoursAgo(90), reauthRequired: true });
+    h.cronScope = [stale.googleId, never.googleId, fresh.googleId, flagged.googleId];
+    const freshBefore = await userRow(fresh.googleId);
+
+    const res = await request(server).get(CRON_PATH).set('Authorization', CRON);
+    expectOk(res, 200);
+    expect(res.body).toMatchObject({ accounts: 0, staleAccounts: 2, staleSynced: 2, staleFailed: 0, reauthRequired: 0 });
+
+    for (const user of [stale, never]) {
+      const row = await userRow(user.googleId);
+      expect(row.history_id).toBe('600'); // the cursor from the Gmail delta
+      expect(Date.now() - Date.parse(row.last_synced_at as string)).toBeLessThan(60_000);
+    }
+    expect(await userRow(fresh.googleId)).toMatchObject({ history_id: '300', last_synced_at: freshBefore.last_synced_at });
+    expect(await userRow(flagged.googleId)).toMatchObject({ history_id: '400', reauth_required: true });
+    expect(h.mailbox.calls.filter((c) => c === 'listChanges')).toHaveLength(2);
+    expect(h.mailbox.calls).not.toContain('watchChanges'); // watches were not due
+  });
+
+  it('A7 fallback: stores the messages and removes the deletions the delta reports, in the live tables', async () => {
+    const { h } = await setup();
+    const user = await insertUser({ historyId: '100', lastSyncedAt: new Date(Date.now() - 40 * 3600_000).toISOString(), watchExpiry: seconds(3 * 86400_000) });
+    h.cronScope = [user.googleId];
+    await seed(h, user.id, [{ id: 'stays' }, { id: 'goes' }]);
+    h.mailbox.inbox = [providerMessage('arrived', { subject: 'caught up by the daily job' })];
+    h.app.openMailbox = (u) => {
+      const base = makeMailbox(h.mailbox, u);
+      return { ...base, listChanges: async () => ({ added: ['arrived'], changed: [], deleted: ['goes'], nextSyncCursor: '650' }) };
+    };
+    expectOk(await request(server).get(CRON_PATH).set('Authorization', CRON), 200);
+    expect(await storedRow(user.id, 'arrived')).toMatchObject({ subject: 'caught up by the daily job' });
+    expect(await storedRow(user.id, 'goes')).toBeNull();
+    expect(await storedRow(user.id, 'stays')).not.toBeNull();
+    expect((await userRow(user.googleId)).history_id).toBe('650');
+  });
+
+  it('A7 fallback: a revoked token flags the stale account (counted in reauthRequired); another failure is counted in staleFailed', async () => {
+    const { h } = await setup();
+    const old = new Date(Date.now() - 40 * 3600_000).toISOString();
+    const revoked = await insertUser({ lastSyncedAt: old, watchExpiry: seconds(3 * 86400_000) });
+    const broken = await insertUser({ lastSyncedAt: old, watchExpiry: seconds(3 * 86400_000) });
+    const healthy = await insertUser({ lastSyncedAt: old, watchExpiry: seconds(3 * 86400_000) });
+    h.cronScope = [revoked.googleId, broken.googleId, healthy.googleId];
+    h.app.openMailbox = (u) => {
+      const base = makeMailbox(h.mailbox, u);
+      return {
+        ...base,
+        listChanges: async () => {
+          if (u.googleId === revoked.googleId) throw new ProviderError('token_revoked', 'revoked');
+          if (u.googleId === broken.googleId) throw new ProviderError('upstream', 'Google 500');
+          return { added: [], changed: [], deleted: [], nextSyncCursor: '600' };
+        },
+      };
+    };
+    const res = await quietly(() => request(server).get(CRON_PATH).set('Authorization', CRON));
+    expectOk(res, 200);
+    expect(res.body).toMatchObject({ staleAccounts: 3, staleSynced: 1, staleFailed: 1, reauthRequired: 1 });
+    expect((await userRow(revoked.googleId)).reauth_required).toBe(true);
+    expect((await userRow(broken.googleId)).reauth_required).toBe(false);
+    expect((await userRow(healthy.googleId)).history_id).toBe('600');
   });
 
   it('a missing, wrong or non-Bearer secret is UNAUTHENTICATED (401), and when CRON_SECRET is unset everything is rejected', async () => {
